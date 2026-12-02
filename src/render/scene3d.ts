@@ -33,10 +33,12 @@ interface Rec {
   mg: T.BufferGeometry; hg: T.BufferGeometry; hmesh: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>;
   skipper: Skipper | null; navG: T.Group;
   /** Géométrie du bateau ; équipage (monotype côtier) et bout-dehors. */
-  geo: Geo; crew: Crew | null; sprit: T.Group | null; cls: string; tillerExt: T.Group; handles: T.Group[]; pedCrank: T.Group;
+  geo: Geo; crew: Crew | null; sprit: T.Group | null; cls: string; col: string;
+  /** Points d'amure et de tête de la voile d'avant (mis à jour avec la voile), anneau du point d'écoute. */
+  tackPt: T.Vector3; headPt: T.Vector3; ring: T.Mesh | null; tillerExt: T.Group; handles: T.Group[]; pedCrank: T.Group;
   car: T.Mesh; tiller: T.Group; winches: { g: T.Group; i: number; sx: number }[];
   /** Cordages en 3D (bateau du joueur). */
-  tubes?: { lee: Rope; wind: Rope; main: Rope; light: T.PointLight; lastHead: number; lastMain: number; lastLee: number };
+  tubes?: { lee: Rope; wind: Rope; main: Rope; stay: Rope; hal: Rope; tack: Rope; light: T.PointLight; lastHead: number; lastMain: number; lastLee: number };
   ropes: T.LineSegments; ropePos: Float32Array; ropeCol: Float32Array; clew: T.Vector3;
   /** Skipper : position sur le pont (x, t), activité et minuterie. */
   sk: { x: number; t: number; mode: 'helm' | 'grind' | 'trim' | 'pedestal'; timer: number; tack: number; walk: number; lastHead: number; lastMain: number; trimT: number; mainT: number; crank: number; yaw: number };
@@ -436,12 +438,15 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const skipper = cot ? null : new Skipper(b.col); if (skipper) roll.add(skipper.root);
     const crew = cot ? new Crew(roll, b.col) : null;
     const lb = this.label(b.name, 'rgba(4,30,50,.6)'); lb.position.y = geo.DECK + geo.mastTop + 3.5; yaw.add(lb);
+    // anneau inox au point d'écoute (où s'attachent les écoutes)
+    const ring = cot ? new T.Mesh(new T.TorusGeometry(0.035, 0.011, 6, 12), new T.MeshStandardMaterial({ color: '#c9ced3', roughness: 0.25, metalness: 0.9 })) : null;
+    if (ring) roll.add(ring);
     this.scene.add(yaw);
     // cordages : écoutes, grand-écoute, tours sur les winchs (mis à jour à chaque image)
     const RN = 400, ropePos = new Float32Array(RN * 6), ropeCol = new Float32Array(RN * 6);
     const rg = new T.BufferGeometry(); rg.setAttribute('position', new T.BufferAttribute(ropePos, 3)); rg.setAttribute('color', new T.BufferAttribute(ropeCol, 3));
     const ropes = new T.LineSegments(rg, new T.LineBasicMaterial({ vertexColors: true })); ropes.frustumCulled = false; roll.add(ropes);
-    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
+    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
       car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -1.55, t: 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
   }
 
@@ -504,7 +509,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       }
     }
     r.hg.attributes.position.needsUpdate = true; r.hg.computeVertexNormals(); r.hg.computeBoundingSphere();
-    r.clew.copy(C);
+    r.clew.copy(C); r.tackPt.copy(A); r.headPt.copy(B);
     if (r.headId !== id) { r.hmesh.material.map = this.headMap(id, b.col); r.hmesh.material.needsUpdate = true; r.headId = id; }
   }
 
@@ -693,7 +698,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     S.update({ handL: hL, handR: hR, lean: tack * hike * 0.35, bend, crouch, walk: walking ? k.walk : null, look, t: tm });
   }
 
-  private ropeMats: { lee: T.MeshStandardMaterial; wind: T.MeshStandardMaterial; main: T.MeshStandardMaterial } | null = null;
+  private ropeMats: { lee: T.MeshStandardMaterial; wind: T.MeshStandardMaterial; main: T.MeshStandardMaterial; wire: T.MeshStandardMaterial; hal: T.MeshStandardMaterial } | null = null;
 
   /** Cordages 3D du bateau du joueur, et lumière sous la casquette. */
   private makeTubes(r: Rec): NonNullable<Rec['tubes']> {
@@ -701,11 +706,14 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       lee: new T.MeshStandardMaterial({ map: braidTex('#ff6a1f', '#ffd0a8'), roughness: 0.8 }),
       wind: new T.MeshStandardMaterial({ map: braidTex('#2f7de1', '#bcd8ff'), roughness: 0.8 }),
       main: new T.MeshStandardMaterial({ map: braidTex('#f2f2ee', '#3a4a5a'), roughness: 0.8 }),
+      wire: new T.MeshStandardMaterial({ map: braidTex('#c3c9ce', '#8d969d'), roughness: 0.3, metalness: 0.85 }),
+      hal: new T.MeshStandardMaterial({ map: braidTex('#e53935', '#ffd0c8'), roughness: 0.8 }),
     };
     const lee = new Rope(170, 0.016, this.ropeMats.lee), wind = new Rope(150, 0.014, this.ropeMats.wind), main = new Rope(110, 0.014, this.ropeMats.main);
-    r.roll.add(lee.mesh, wind.mesh, main.mesh);
+    const stay = new Rope(40, 0.006, this.ropeMats.wire), hal = new Rope(12, 0.008, this.ropeMats.hal), tack = new Rope(12, 0.008, this.ropeMats.hal);
+    r.roll.add(lee.mesh, wind.mesh, main.mesh, stay.mesh, hal.mesh, tack.mesh);
     const light = new T.PointLight('#dff0ff', 2.2, 6, 1.5); light.position.set(0, deckY(0.76, 0) + 1.25, HZ(0.76)); light.visible = !r.crew; r.roll.add(light);
-    return { lee, wind, main, light, lastHead: -1, lastMain: -1, lastLee: 0 };
+    return { lee, wind, main, stay, hal, tack, light, lastHead: -1, lastMain: -1, lastLee: 0 };
   }
 
   /**
@@ -782,9 +790,23 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       if (crew) curve(main, main[main.length - 1], v3(crew.mainTail), 0.15, 10, 0, G.deckY(0.78, 0) + 0.02);
       else curve(main, main[main.length - 1], [0, G.deckY(0.8, 0) + 0.95, G.HZ(0.8)], 0.35, 10);
     }
+    // étai qui suit le guindant du foc, drisse en tête, hale-bas d'amure du spi jusqu'au bout-dehors, anneau d'écoute
+    const stay: number[][] = [], hal: number[][] = [], tackL: number[][] = [];
+    if (crew) {
+      const id = b.cls.heads[b.head].id, big = G.big.includes(id), up = b.headPow > 0.05;
+      const fs0 = [0, G.deckY(0, 0) + 0.12, G.HZ(0) + 0.15], fs1 = [0, G.DECK + 11.3, G.MAST_Z - 0.05];
+      if (up && !big) {
+        const p = (r.hg.attributes.position as T.BufferAttribute).array as Float32Array;
+        stay.push(fs0); for (let j = 0; j <= NV; j++) { const o = j * (NU + 1) * 3; stay.push([p[o], p[o + 1], p[o + 2]]); } stay.push(fs1);
+      } else stay.push(fs0, fs1);
+      if (up) hal.push([r.headPt.x, r.headPt.y, r.headPt.z], [0, r.headPt.y + 0.18, G.MAST_Z - 0.07]);
+      if (up && big && r.sprit) tackL.push([0, r.sprit.position.y, r.sprit.position.z - 1.0], [r.tackPt.x, r.tackPt.y, r.tackPt.z]);
+      if (r.ring) { r.ring.visible = up; r.ring.position.copy(r.clew); r.ring.rotation.set(0, r.boomG.rotation.y, Math.PI / 2); }
+    }
     if (detailed) {
       const T2 = r.tubes ?? (r.tubes = this.makeTubes(r));
       T2.lee.update(jibLee); T2.wind.update(jibWind); T2.main.update(main);
+      T2.stay.update(stay); T2.hal.update(hal); T2.tack.update(tackL);
       // le cordage défile quand on borde ou choque, le winch tourne
       const M = this.ropeMats!;
       if (T2.lastHead >= 0) {
@@ -801,6 +823,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const P = r.ropePos, Cc = r.ropeCol, max = P.length / 6; let n = 0;
     const strip = (pts: number[][], col: number[]) => { for (let i = 1; i < pts.length && n < max; i++) { P.set(pts[i - 1], n * 6); P.set(pts[i], n * 6 + 3); Cc.set(col, n * 6); Cc.set(col, n * 6 + 3); n++; } };
     strip(jibLee, [1, 0.45, 0.15]); strip(jibWind, [0.25, 0.55, 1]); strip(main, [0.92, 0.92, 0.88]);
+    strip(stay, [0.72, 0.75, 0.78]); strip(hal, [0.9, 0.25, 0.2]); strip(tackL, [0.9, 0.25, 0.2]);
     r.ropes.geometry.setDrawRange(0, n * 2);
     r.ropes.geometry.attributes.position.needsUpdate = true; r.ropes.geometry.attributes.color.needsUpdate = true;
   }
@@ -822,7 +845,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     let meR: Rec | null = null;
     boats.forEach((b, i) => {
       let r = this.boats3.get(b.id);
-      if (!r || r.name !== b.name || r.cls !== b.cls.id) { if (r) this.scene.remove(r.yaw); r = this.mkBoat(b, String(7 + i * 13)); this.boats3.set(b.id, r); }
+      if (!r || r.name !== b.name || r.cls !== b.cls.id || r.col !== b.col) { if (r) this.scene.remove(r.yaw); r = this.mkBoat(b, String(7 + i * 13)); this.boats3.set(b.id, r); }
       this.placeBoat(r, b, dt, b === me, pov);
       if (b === me) meR = r;
     });

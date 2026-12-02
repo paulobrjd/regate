@@ -36,7 +36,7 @@ export class Crew {
   constructor(private roll: T.Group, col: string) {
     this.mainTail.set(0, deckY(0.78, 0) + 0.4, HZ(0.78));
     this.men = [0, 1, 2, 3].map(i => {
-      const sk = new Skipper(col); roll.add(sk.root);
+      const sk = new Skipper(col, i); roll.add(sk.root);
       return { sk, x: -HW(0.8) * 0.9, t: [0.87, 0.77, 0.64, 0.5][i], yaw: 0, walk: i, ready: 0 };
     });
   }

@@ -109,3 +109,13 @@ details.keys summary{cursor:pointer;font-weight:600;color:var(--ink);margin-bott
 .box{padding:18px 22px}.box h2{margin-bottom:2px}.box .row{margin-bottom:10px}.tabs{margin-bottom:10px}#courseDesc{margin:-4px 0 8px}
 
 #game:has(#ovStart:not([hidden])) .fsbtn,#game:has(#ovEnd:not([hidden])) .fsbtn{display:none}
+
+/* choix de la couleur du bateau */
+.colors{margin:6px 0 12px}
+.colors>span{display:block;font-size:14px;color:var(--muted);font-weight:600;margin-bottom:6px}
+.colors .sw{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+.colors .sw button{width:21px;height:21px;min-height:0;padding:0;border-radius:50%;border:2px solid rgba(0,0,0,.15);cursor:pointer}
+.colors .sw button.on{outline:3px solid var(--ink);outline-offset:2px}
+.colors .cust{position:relative;width:21px;height:21px;box-sizing:border-box;border-radius:50%;border:2px dashed var(--muted);display:grid;place-items:center;font-size:14px;color:var(--muted);cursor:pointer;overflow:hidden}
+.colors .cust.on{outline:3px solid var(--ink);outline-offset:2px}
+.colors .cust input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}

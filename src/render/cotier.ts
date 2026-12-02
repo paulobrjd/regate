@@ -2,6 +2,7 @@
 // safran suspendu, barre franche et stick, mât à deux étages de barres de flèche, gréement fractionné,
 // bout-dehors rétractable pour le spi asymétrique, winchs, filières. Unités : mètres, étrave vers -z, tribord vers +x.
 import * as T from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mats, liveryTex, blade, drumTex, type ImocaParts } from './imoca';
 import type { Geo } from './geo';
 
@@ -35,8 +36,8 @@ export const COTIER_GEO: Geo = {
   L, HZ, HW, deckY, MAST_Z, DECK, WINCHES, TRAV_T, EXT_L,
   mastTop: 14.2, headFwd: 0.15, mainFoot: 4.0, mainTop: 1.5, reefH: [12.8, 10.3], wingMast: false, sheetOnBoom: 3.5,
   sails: {
-    F1: { tz: 0.15, head: 11.2, foot: 3.4, clewH: 0.3, out: 1, camber: 0.11, draft: 0.38, twist: 0.2, sag: 0.18, luffFwd: 0, leech: -0.01, footRound: 0.2, leechPow: 1 },
-    F2: { tz: 0.3, head: 10.4, foot: 3.0, clewH: 0.4, out: 1, camber: 0.1, draft: 0.38, twist: 0.2, sag: 0.14, luffFwd: 0, leech: -0.01, footRound: 0.15, leechPow: 1 },
+    F1: { tz: 0.15, head: 11.2, foot: 3.4, clewH: 0.3, out: 1, camber: 0.11, draft: 0.38, twist: 0.2, sag: 0.07, luffFwd: 0, leech: -0.01, footRound: 0.2, leechPow: 1 },
+    F2: { tz: 0.3, head: 10.4, foot: 3.0, clewH: 0.4, out: 1, camber: 0.1, draft: 0.38, twist: 0.2, sag: 0.06, luffFwd: 0, leech: -0.01, footRound: 0.15, leechPow: 1 },
     SPI: { tz: -SPRIT, head: 13.6, foot: 6.2, clewH: 1.0, out: 1.15, camber: 0.2, draft: 0.46, twist: 0.38, sag: 0.9, luffFwd: 1.0, leech: 0.12, footRound: 0.6, leechPow: 0.75 },
   },
   big: ['SPI'], lead: { t: 0.44, k: 0.62 }, leadBig: { t: 0.95, k: 0.92 },
@@ -51,6 +52,26 @@ function sect(t: number, s: number): [number, number] {
 }
 
 export interface CotierParts extends ImocaParts { sprit: T.Group }
+
+let m2: { wire: T.Material; life: T.Material; line: (c: string) => T.Material } | null = null;
+const lineMats = new Map<string, T.Material>();
+function mats2() {
+  return m2 ?? (m2 = {
+    wire: new T.MeshStandardMaterial({ color: '#b9c0c6', roughness: 0.3, metalness: 0.9 }),
+    life: new T.MeshStandardMaterial({ color: '#eceeea', roughness: 0.6 }),
+    line: (c: string) => { let m = lineMats.get(c); if (!m) { m = new T.MeshStandardMaterial({ color: c, roughness: 0.8 }); lineMats.set(c, m); } return m; },
+  });
+}
+/** Câbles : un cylindre fin par segment, fusionnés en une seule géométrie. */
+function cables(segs: number[][][], r: number, mat: T.Material): T.Mesh {
+  const list: T.BufferGeometry[] = [], up = new T.Vector3(0, 1, 0), q = new T.Quaternion();
+  for (const [a, b] of segs) {
+    const A = new T.Vector3(a[0], a[1], a[2]), B = new T.Vector3(b[0], b[1], b[2]), d = B.clone().sub(A), len = d.length();
+    const g = new T.CylinderGeometry(r, r, len, 5, 1, true); g.deleteAttribute('uv'); g.translate(0, len / 2, 0);
+    g.applyQuaternion(q.setFromUnitVectors(up, d.normalize())); g.translate(A.x, A.y, A.z); list.push(g);
+  }
+  const m = new T.Mesh(mergeGeometries(list, false)!, mat); m.castShadow = true; return m;
+}
 
 export function buildCotier(roll: T.Group, col: string, name: string, num: string): CotierParts {
   const M = mats();
@@ -161,23 +182,48 @@ export function buildCotier(roll: T.Group, col: string, name: string, num: strin
     sprit.add(new T.Mesh(g, M.carbon));
     const tip = new T.Mesh(new T.TorusGeometry(0.04, 0.012, 6, 10), M.metal); tip.position.z = -1.0; sprit.add(tip); }
 
-  // --- gréement dormant (fractionné, sans pataras), filières et balcon avant ---
+  // --- gréement dormant (fractionné, sans pataras) en câbles inox, filières gainées, chandeliers ---
   {
-    const v: number[] = [], seg = (a: number[], b: number[]) => v.push(...a, ...b);
-    const top = [0, DECK + H - 0.1, MAST_Z], fr = [0, DECK + 11.3, MAST_Z - 0.05];
+    const wire: number[][][] = [], life: number[][][] = [], posts: number[][][] = [];
+    const top = [0, DECK + H - 0.1, MAST_Z];
     for (const sx of [-1, 1]) {
       const s1 = [sx * 0.95, DECK + 5.2, MAST_Z + 0.3], s2 = [sx * 0.7, DECK + 9.4, MAST_Z + 0.28], cp = [sx * HW(0.42) * 0.95, HT(0.42) + 0.06, HZ(0.42) + 0.3];
-      seg(top, s2); seg(s2, s1); seg(s1, cp); seg([0, DECK + 9.4, MAST_Z], s1); seg([0, DECK + 5.2, MAST_Z], cp);
-      let prev: number[] | null = null;
+      wire.push([top, s2], [s2, s1], [s1, cp], [[0, DECK + 9.4, MAST_Z], s1], [[0, DECK + 5.2, MAST_Z], cp]);
+      let prev: number[] | null = null, prevLow: number[] | null = null;
       for (let t = 0.1; t <= 0.86; t += 0.095) {
-        const x = sx * HW(t) * 0.96, y0 = HT(t) + 0.04, p0 = [x, y0, HZ(t)], p1 = [x, y0 + 0.55, HZ(t)];
-        seg(p0, p1); if (prev) seg(prev, p1); prev = p1;
+        const x = sx * HW(t) * 0.96, y0 = deckY(t, 0.96) + 0.02, p0 = [x, y0, HZ(t)], p1 = [x * 1.02, y0 + 0.55, HZ(t)], pm = [x * 1.01, y0 + 0.3, HZ(t)];
+        posts.push([p0, p1]); if (prev) life.push([prev, p1]); if (prevLow) life.push([prevLow, pm]); prev = p1; prevLow = pm;
       }
-      if (prev) seg(prev, [sx * HW(0.99) * 0.9, HT(0.99) + 0.05, HZ(0.99)]);
+      if (prev) life.push([prev, [sx * HW(0.99) * 0.9, HT(0.99) + 0.05, HZ(0.99)]]);
+      // cadènes et embases de chandeliers
+      const cpl = new T.Mesh(new T.BoxGeometry(0.03, 0.08, 0.06), M.metal); cpl.position.set(cp[0], cp[1] + 0.02, cp[2]); roll.add(cpl);
+      // embouts de barres de flèche
+      for (const sp of [s1, s2]) { const tip = new T.Mesh(new T.SphereGeometry(0.03, 8, 6), M.dark); tip.position.set(sp[0], sp[1], sp[2]); roll.add(tip); }
     }
-    seg([0, deckY(0, 0) + 0.12, HZ(0) + 0.15], fr); // étai
-    const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(v, 3));
-    const rig = new T.LineSegments(g, M.rope); rig.frustumCulled = false; roll.add(rig);
+    roll.add(cables(wire, 0.0045, mats2().wire), cables(life, 0.006, mats2().life), cables(posts, 0.012, M.metal));
+  }
+  // --- rail de fargue, ferrure d'étrave, tête de mât (girouette), vit-de-mulet, embout de bôme ---
+  for (const sx of [-1, 1]) {
+    const pts: T.Vector3[] = [];
+    for (let k = 0; k <= 30; k++) { const t = 0.02 + k / 30 * 0.96; pts.push(new T.Vector3(sx * HW(t) * 0.985, deckY(t, 0.985) + 0.018, HZ(t))); }
+    const rail = new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts), 60, 0.016, 5), M.dark); rail.castShadow = true; roll.add(rail);
+  }
+  { const stem = new T.Mesh(new T.BoxGeometry(0.07, 0.08, 0.22), M.metal); stem.position.set(0, deckY(0.01, 0) + 0.06, HZ(0.012)); roll.add(stem);
+    const crane = new T.Mesh(new T.BoxGeometry(0.05, 0.04, 0.35), M.carbon); crane.position.set(0, DECK + H + 0.02, MAST_Z + 0.12); roll.add(crane);
+    const vane = new T.Group(); vane.position.set(0, DECK + H + 0.12, MAST_Z + 0.2); roll.add(vane);
+    const arm = new T.Mesh(new T.BoxGeometry(0.008, 0.008, 0.38), M.dark); vane.add(arm);
+    const fin = new T.Mesh(new T.PlaneGeometry(0.08, 0.06), new T.MeshBasicMaterial({ color: '#ff3b30', side: T.DoubleSide })); fin.rotation.y = Math.PI / 2; fin.position.z = 0.17; vane.add(fin);
+    const step = new T.Mesh(new T.CylinderGeometry(0.11, 0.13, 0.06, 12), M.metal); step.position.set(0, DECK + 0.03, MAST_Z); roll.add(step); }
+  // --- drisses et bosses : du pied de mât aux bloqueurs du rouf, queues lovées à l'entrée du cockpit ---
+  {
+    const cols = ['#e53935', '#1e88e5', '#fdd835', '#43a047'];
+    for (const sx of [-1, 1]) cols.forEach((c, i) => {
+      const cm = mats2().line(c), x0 = sx * (0.16 + i * 0.07), t = 0.55, y = deckY(t, Math.abs(x0) / HW(t)) + 0.04;
+      const clutch = new T.Mesh(new T.BoxGeometry(0.05, 0.05, 0.12), M.dark); clutch.position.set(x0, y, HZ(t)); roll.add(clutch);
+      const pts = [new T.Vector3(sx * 0.07, DECK + 0.12 + i * 0.03, MAST_Z + 0.08), new T.Vector3(x0 * 0.8, DECK + 0.02, HZ(0.46)), new T.Vector3(x0, y + 0.01, HZ(t) - 0.08), new T.Vector3(x0, y - 0.02, HZ(t) + 0.12), new T.Vector3(x0 * 1.2, deckY(0.6, 0.3) + 0.02, HZ(0.62))];
+      roll.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(pts), 24, 0.006, 4), cm));
+      const coil = new T.Mesh(new T.TorusGeometry(0.06 + i * 0.008, 0.009, 4, 14), cm); coil.rotation.x = Math.PI / 2; coil.position.set(x0 * 1.2, deckY(0.62, 0.3) + 0.012 + i * 0.008, HZ(0.62)); roll.add(coil);
+    });
   }
   {
     const pulpit = new T.TubeGeometry(new T.CatmullRomCurve3([

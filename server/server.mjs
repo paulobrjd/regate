@@ -8,6 +8,7 @@ import { WebSocketServer } from 'ws';
 
 const PRE = 60;                 // compte à rebours (secondes de jeu)
 const MAX_PLAYERS = 15;
+const HEX = /^#[0-9a-fA-F]{6}$/;
 const COLS = ['#ffd23f', '#e8384f', '#3ddc97', '#b388ff', '#4cc9f0', '#ff8fab', '#f4a261', '#a3e635', '#ffffff', '#1f6feb', '#ff6a1f', '#00b3a4', '#c2185b', '#8d6e63', '#2c3e50'];
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.json': 'application/json', '.ico': 'image/x-icon' };
@@ -79,8 +80,8 @@ export function startServer({ port = Number(process.env.PORT) || 8080, dist = re
   function joinRoom(c, r) {
     if (r.players.size >= MAX_PLAYERS) return send(c.ws, { type: 'error', msg: 'Ce salon est plein (15 joueurs maximum).' });
     leave(c);
-    const used = new Set([...r.players.values()].map(p => p.col));
-    const col = COLS.find(x => !used.has(x)) || COLS[0];
+    const used = new Set([...r.players.values()].map(p => p.col.toLowerCase()));
+    const col = c.col && !used.has(c.col) ? c.col : COLS.find(x => !used.has(x)) || COLS[0];
     clearTimeout(r.closeT);
     if (!r.players.size && !r.permanent) r.host = c.id; // le salon vide revient au premier qui revient
     r.players.set(c.id, { id: c.id, name: c.name, col, ws: c.ws, s: null, leg: 0, d: 1e9, fin: null, ocs: false, seen: Date.now() });
@@ -123,7 +124,15 @@ export function startServer({ port = Number(process.env.PORT) || 8080, dist = re
       const r = c.room;
       switch (m.type) {
         case 'ping': send(ws, { type: 'pong', c: m.c, s: Date.now() }); break;
-        case 'hello': c.name = String(m.name || 'Marin').replace(/[<>]/g, '').trim().slice(0, 14) || 'Marin'; break;
+        case 'hello': c.name = String(m.name || 'Marin').replace(/[<>]/g, '').trim().slice(0, 14) || 'Marin'; if (HEX.test(String(m.col))) c.col = String(m.col).toLowerCase(); break;
+        case 'color': {
+          // nouvelle couleur : acceptée si personne d'autre ne l'a dans le salon (appliquée à la course suivante si on court)
+          if (!HEX.test(String(m.col))) break;
+          c.col = String(m.col).toLowerCase();
+          const p = r && r.players.get(c.id);
+          if (p && ![...r.players.values()].some(q => q !== p && q.col.toLowerCase() === c.col)) { p.col = c.col; broadcast(r, roomInfo(r)); }
+          break;
+        }
         case 'list': send(ws, { type: 'rooms', rooms: publicList() }); break;
         case 'create': create(c, m.public); break;
         case 'join': { const t = rooms.get(String(m.code || '').toUpperCase().trim()); if (!t) send(ws, { type: 'error', msg: 'Aucun salon avec le code ' + String(m.code || '').toUpperCase().trim() + '. Vérifie les 4 lettres, ou demande à ton pote de créer un nouveau salon.' }); else joinRoom(c, t); break; }

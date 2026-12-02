@@ -30,15 +30,17 @@ export class Net {
     return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
   }
 
+  /** Couleur préférée du joueur (le serveur la donne si personne d'autre ne l'a dans le salon). */
+  col = '';
   connect(name: string): Promise<void> {
-    if (this.connected) { this.send({ type: 'hello', name }); return Promise.resolve(); }
+    if (this.connected) { this.send({ type: 'hello', name, col: this.col }); return Promise.resolve(); }
     return new Promise((resolve, reject) => {
       let ok = false;
       let ws: WebSocket;
       try { ws = new WebSocket(Net.url()); } catch (e) { reject(e); return; }
       this.ws = ws;
       const timer = setTimeout(() => { if (!ok) { ws.close(); reject(new Error('délai dépassé')); } }, 8000);
-      ws.onopen = () => { ok = true; clearTimeout(timer); this.send({ type: 'hello', name }); this.ping(); resolve(); };
+      ws.onopen = () => { ok = true; clearTimeout(timer); this.send({ type: 'hello', name, col: this.col }); this.ping(); resolve(); };
       ws.onerror = () => { if (!ok) { clearTimeout(timer); reject(new Error('connexion impossible')); } };
       ws.onclose = () => { this.ws = null; this.room = null; if (ok) this.onClose(); };
       ws.onmessage = ev => this.handle(JSON.parse(String(ev.data)));

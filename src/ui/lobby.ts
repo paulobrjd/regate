@@ -29,7 +29,7 @@ export function initLobby(h: LobbyHooks): { openTab(): void } {
     return n;
   };
   const ensure = async (): Promise<boolean> => {
-    if (net.connected) { net.send({ type: 'hello', name: name() }); return true; }
+    if (net.connected) { net.send({ type: 'hello', name: name(), col: net.col }); return true; }
     msg('Connexion au serveur…');
     try { await net.connect(name()); msg('Connecté. Crée un salon, ou rejoins celui d\'un pote avec son code.'); net.send({ type: 'list' }); return true; }
     catch {

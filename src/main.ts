@@ -2,7 +2,7 @@
 import './style.css';
 import { classById } from './physics/classes';
 import { fmt, ord } from './util/math';
-import { Game, PRE, STEP, TIME_SCALES, snapOf, type Command } from './game/game';
+import { Game, PRE, STEP, TIME_SCALES, COLS, snapOf, type Command } from './game/game';
 import { VENUES, activateVenue } from './game/venue';
 import { ASSISTS } from './game/assist';
 import { Canvas2D, ZOOMS } from './render/canvas2d';
@@ -48,6 +48,29 @@ $<HTMLInputElement>('noColl').checked = !!prefs.noColl;
 $<HTMLInputElement>('events').checked = prefs.events !== false;
 if (!prefs.assist) sel('assist').value = 'debutant';
 if (!prefs.course) sel('course').value = 'sprint';
+
+// --- couleur du bateau (coque, voiles, équipage) ---
+let myCol = (() => { try { const c = localStorage.getItem('regate-col') || ''; return /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : COLS[0]; } catch { return COLS[0]; } })();
+function paintCols(): void {
+  for (const b of $('colPick').querySelectorAll('button')) b.classList.toggle('on', b.dataset.c === myCol);
+  const cust = $<HTMLInputElement>('colCustom'), custOn = !COLS.includes(myCol);
+  cust.parentElement!.classList.toggle('on', custOn);
+  cust.parentElement!.style.background = custOn ? myCol : '';
+  if (custOn) cust.value = myCol;
+}
+function setCol(c: string): void {
+  myCol = c.toLowerCase(); net.col = myCol;
+  try { localStorage.setItem('regate-col', myCol); } catch { /* */ }
+  if (net.connected) net.send({ type: 'color', col: myCol });
+  paintCols();
+}
+for (const c of COLS) {
+  const b = document.createElement('button'); b.type = 'button'; b.dataset.c = c; b.style.background = c; b.title = c;
+  b.addEventListener('click', () => setCol(c)); $('colPick').appendChild(b);
+}
+$<HTMLInputElement>('colCustom').addEventListener('input', e => setCol((e.target as HTMLInputElement).value));
+$('colPick').appendChild($('colCustom').parentElement!);
+net.col = myCol; paintCols();
 const descCourse = () => {
   const { venue, courses } = activateVenue(sel('venue').value), c = courses.find(x => x.id === sel('course').value) ?? courses[0], key = recKey(sel('boat').value, venue.id + ':' + c.id);
   $('courseDesc').textContent = venue.desc + ' ' + c.desc + (bests[key] ? ' Ton record : ' + fmt(bests[key]) + '.' : '');
@@ -76,7 +99,7 @@ function startSolo(): void {
   unlockAudio();
   const p = { boat: sel('boat').value, events: $<HTMLInputElement>('events').checked, noColl: $<HTMLInputElement>('noColl').checked, sea: sel('sea').value, venue: sel('venue').value, sky: sel('sky').value, course: sel('course').value, met: sel('met').value, nBots: sel('nBots').value, lvl: sel('lvl').value, assist: sel('assist').value, pace: sel('pace').value, pre: sel('pre').value, balance: sel('balance').value };
   try { localStorage.setItem('regate-prefs', JSON.stringify(p)); } catch { /* */ }
-  start(new Game({ mode: 'solo', boat: p.boat, bots: +p.nBots, lvl: +p.lvl, met: +p.met, venue: p.venue, sky: p.sky, sea: p.sea, collisions: !p.noColl, events: p.events, course: p.course, assist: ASSISTS[p.assist].a, pace: +p.pace, pre: +p.pre, balance: +p.balance }));
+  start(new Game({ mode: 'solo', boat: p.boat, col: myCol, takenCols: [myCol], bots: +p.nBots, lvl: +p.lvl, met: +p.met, venue: p.venue, sky: p.sky, sea: p.sea, collisions: !p.noColl, events: p.events, course: p.course, assist: ASSISTS[p.assist].a, pace: +p.pace, pre: +p.pre, balance: +p.balance }));
   $('ovStart').hidden = true; $('ovEnd').hidden = true; $('resumeBtn').hidden = true;
 }
 function menu(): void {
