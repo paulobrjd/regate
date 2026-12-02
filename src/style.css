@@ -119,3 +119,7 @@ details.keys summary{cursor:pointer;font-weight:600;color:var(--ink);margin-bott
 .colors .cust{position:relative;width:21px;height:21px;box-sizing:border-box;border-radius:50%;border:2px dashed var(--muted);display:grid;place-items:center;font-size:14px;color:var(--muted);cursor:pointer;overflow:hidden}
 .colors .cust.on{outline:3px solid var(--ink);outline-offset:2px}
 .colors .cust input{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.colors .sw button.club{width:21px;height:21px;padding:0;border-radius:50%;overflow:hidden;background:#fff;border-color:#174365}
+.colors .sw button.club img{width:100%;height:100%;display:block;border-radius:50%}
+.colors .sw .clubName{display:none}
+.colors .sw button.club.on + .clubName{display:inline;font-size:13px;font-weight:700;color:#174365}

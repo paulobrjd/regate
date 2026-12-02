@@ -12,6 +12,7 @@ import { tvSubject } from './game/replay';
 import { $, updateHud } from './ui/hud';
 import { unlockAudio, sfx, boom, updSound } from './audio/sound';
 import { app, type View } from './app';
+import { drawPurpanLogo, PURPAN, PURPAN_NAME } from './render/purpan';
 import { initLobby, net, assistChoice } from './ui/lobby';
 import type { StartMsg, ResultRow } from './net/client';
 import type { BoatInput } from './physics/boat';
@@ -53,7 +54,7 @@ if (!prefs.course) sel('course').value = 'sprint';
 let myCol = (() => { try { const c = localStorage.getItem('regate-col') || ''; return /^#[0-9a-f]{6}$/i.test(c) ? c.toLowerCase() : COLS[0]; } catch { return COLS[0]; } })();
 function paintCols(): void {
   for (const b of $('colPick').querySelectorAll('button')) b.classList.toggle('on', b.dataset.c === myCol);
-  const cust = $<HTMLInputElement>('colCustom'), custOn = !COLS.includes(myCol);
+  const cust = $<HTMLInputElement>('colCustom'), custOn = !COLS.includes(myCol) && myCol !== PURPAN;
   cust.parentElement!.classList.toggle('on', custOn);
   cust.parentElement!.style.background = custOn ? myCol : '';
   if (custOn) cust.value = myCol;
@@ -67,6 +68,14 @@ function setCol(c: string): void {
 for (const c of COLS) {
   const b = document.createElement('button'); b.type = 'button'; b.dataset.c = c; b.style.background = c; b.title = c;
   b.addEventListener('click', () => setCol(c)); $('colPick').appendChild(b);
+}
+{
+  // livrée du club « Les Cirés de Purpan » : pastille avec le logo
+  const b = document.createElement('button'); b.type = 'button'; b.dataset.c = PURPAN; b.className = 'club'; b.title = PURPAN_NAME;
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d')!;
+  x.fillStyle = '#fff'; x.fillRect(0, 0, 64, 64); drawPurpanLogo(x, 32, 32, 60, PURPAN, '#ffffff', false);
+  const im = document.createElement('img'); im.src = cv.toDataURL(); im.alt = ''; b.appendChild(im); b.addEventListener('click', () => setCol(PURPAN)); $('colPick').appendChild(b);
+  const lb = document.createElement('span'); lb.className = 'clubName'; lb.textContent = PURPAN_NAME; $('colPick').appendChild(lb);
 }
 $<HTMLInputElement>('colCustom').addEventListener('input', e => setCol((e.target as HTMLInputElement).value));
 $('colPick').appendChild($('colCustom').parentElement!);
@@ -478,6 +487,8 @@ function loop(now: number): void {
   lookAt(yaw: number, pitch = 0) { if (R3) { R3.look.yaw = yaw; R3.look.pitch = pitch; R3.look.idle = -1e9; } },
   /** Confie le bateau du joueur à une IA (tests). */
   autopilot() { const g = app.g; if (g) { g.me.ai = mkAI(LEVELS[2], g.me.x, makeRng(5), newMem()); g.me.perf = 1; } },
+  /** Moteur 3D (tests). */
+  r3: () => R3,
   /** Avance la simulation de n secondes d'un coup (tests). */
   advance(n: number) { const g = app.g; if (g) for (let i = 0; i < n / STEP && !g.over; i++) g.update(STEP, input()); },
 };

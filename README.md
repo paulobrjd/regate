@@ -6,6 +6,12 @@ Simulateur de régate dans le navigateur (Vite + TypeScript + Three.js). Deux ba
   (barreur, régleur de grand-voile, régleur foc/spi, équipier d'avant) qui font le rappel, virent, empannent, envoient et affalent le spi ;
 - **IMOCA 60 à foils**, en solitaire, avec quille pendulaire, foils et ballasts.
 
+Chaque équipier a son rôle dans chaque manœuvre : annonce de la ligne au pré-départ, reprise de l'écoute à la main
+au virement, passage de la bôme et du spi à l'empannage, drisse au pied de mât, annonce des risées, bras levés à l'arrivée.
+Voiles en laminé avec laizes, renforts, lattes, fenêtre et penons qui réagissent au réglage.
+
+Couleur du bateau au choix (coque, voiles, cirés de l'équipage), dont la livrée du club **Les Cirés de Purpan**.
+
 ## Lancer le jeu
 
 ```bash

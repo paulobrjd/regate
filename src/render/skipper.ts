@@ -20,6 +20,8 @@ export interface Pose {
   sit?: number;
   /** Assis : angle du genou (rad, 0 = jambes tendues, π/2 = tibias à la verticale). */
   sitKnee?: number;
+  /** Hochement de tête (rad, négatif : il lève les yeux). */
+  nod?: number;
 }
 
 const std = (c: string, r = 0.7) => new T.MeshStandardMaterial({ color: c, roughness: r });
@@ -56,113 +58,206 @@ function bake(g: T.Group, pieces: Piece[]): void {
     const o = new T.Mesh(merged, mt); o.castShadow = true; g.add(o);
   }
 }
-const CAP = (r: number, l: number) => new T.CapsuleGeometry(r, l, 4, 12);
 const SPH = (r: number, w = 16, h = 12) => new T.SphereGeometry(r, w, h);
+/** Déforme les sommets d'une géométrie (sculpture procédurale). */
+function sculpt(g: T.BufferGeometry, f: (v: T.Vector3) => void): T.BufferGeometry {
+  const p = g.attributes.position as T.BufferAttribute, v = new T.Vector3();
+  for (let i = 0; i < p.count; i++) { v.fromBufferAttribute(p, i); f(v); p.setXYZ(i, v.x, v.y, v.z); }
+  g.computeVertexNormals(); return g;
+}
+/**
+ * Membre fuselé (bras, cuisse, mollet) : tour de révolution du haut (r1) vers le bas (r2), extrémités arrondies,
+ * léger galbe musculaire placé à `belly` (0 = bas, 1 = haut). Centré sur l'origine, axe y, longueur `len` hors bouts.
+ */
+function limb(r1: number, r2: number, len: number, bulge = 0.12, belly = 0.65): T.BufferGeometry {
+  const pts: T.Vector2[] = [], h = len / 2;
+  for (let k = 0; k <= 5; k++) { const a = (k / 5) * Math.PI / 2; pts.push(new T.Vector2(r2 * Math.sin(a), -h - r2 * Math.cos(a))); }
+  for (let k = 1; k < 10; k++) {
+    const t = k / 10, r = r2 + (r1 - r2) * t;
+    pts.push(new T.Vector2(r * (1 + bulge * Math.exp(-Math.pow((t - belly) / 0.28, 2))), -h + len * t));
+  }
+  for (let k = 0; k <= 5; k++) { const a = Math.PI / 2 - (k / 5) * Math.PI / 2; pts.push(new T.Vector2(r1 * Math.sin(a), h + r1 * Math.cos(a))); }
+  return new T.LatheGeometry(pts, 14);
+}
+/** Bosses et creux d'un visage, sur une sphère unité : direction, amplitude (fraction du rayon), largeur. */
+const FACE: [number, number, number, number, number, number][] = [
+  [0.33, 0.13, -0.93, -0.11, 0.17, 1], [-0.33, 0.13, -0.93, -0.11, 0.17, 1], // orbites
+  [0.3, 0.3, -0.9, 0.05, 0.2, 1], [-0.3, 0.3, -0.9, 0.05, 0.2, 1],             // arcades sourcilières
+  [0.55, -0.12, -0.8, 0.07, 0.24, 1], [-0.55, -0.12, -0.8, 0.07, 0.24, 1],     // pommettes
+  [0, -0.66, -0.75, 0.12, 0.22, 1],                                             // menton
+  [0, -0.36, -0.93, 0.05, 0.2, 1],                                              // bouche
+  [0.85, -0.5, -0.1, -0.12, 0.35, 1], [-0.85, -0.5, -0.1, -0.12, 0.35, 1],     // joues creuses vers la mâchoire
+  [0.92, 0.3, -0.2, -0.06, 0.3, 1], [-0.92, 0.3, -0.2, -0.06, 0.3, 1],         // tempes
+  [0, -0.95, 0.3, -0.25, 0.45, 1],                                              // dessous du crâne (nuque)
+];
+/** Tête sculptée : crâne allongé, mâchoire, menton, orbites, pommettes (visage vers -z). */
+function headGeo(r: number, jaw: number): T.BufferGeometry {
+  const n = new T.Vector3(), c = new T.Vector3();
+  return sculpt(new T.SphereGeometry(r, 32, 24), v => {
+    n.copy(v).normalize(); let d = 0;
+    for (const [x, y, z, a, w] of FACE) { c.set(x, y, z).normalize(); d += a * Math.exp(-n.distanceToSquared(c) / (w * w)); }
+    if (n.y < 0) d -= 0.1 * (1 - jaw) * Math.pow(-n.y, 1.5) * Math.abs(n.x); // mâchoire plus ou moins carrée
+    v.addScaledVector(n, d * r);
+    v.x *= 0.9; v.y *= 1.12; if (n.z > 0 && n.y > -0.3) v.z *= 1.06;
+  });
+}
+/** Thorax en trapèze : large aux épaules qui tombent, aplati devant-derrière. */
+const chestGeo = () => sculpt(new T.SphereGeometry(1, 28, 18), v => {
+  const y = v.y, x = v.x;
+  v.x = x * (0.185 + 0.04 * Math.max(0, y) - 0.02 * Math.max(0, -y));
+  v.z = v.z * (0.13 - 0.02 * y) - (v.z < 0 ? 0.012 * Math.max(0, 0.6 - Math.abs(y)) : 0); // un peu de poitrine
+  v.y = y * 0.19 - (y > 0 ? 0.07 * x * x : 0);
+});
 
 export class Skipper {
   readonly root = new T.Group();
   private hips = new T.Group(); private spine = new T.Group(); private chest = new T.Group(); private neck = new T.Group();
   readonly head = new T.Group();
-  private sh: T.Group[] = []; private el: T.Group[] = [];
+  private sh: T.Group[] = []; private el: T.Group[] = []; private wr: T.Group[] = [];
   private th: T.Group[] = []; private kn: T.Group[] = []; private ft: T.Group[] = [];
   private v = new T.Vector3(); private w = new T.Vector3(); private m = new T.Matrix4(); private q = new T.Quaternion();
   private ax = new T.Vector3(); private ay = new T.Vector3(); private az = new T.Vector3();
 
   /**
-   * col : couleur de l'équipe (veste) ; v : numéro de l'équipier, qui fait varier visage, cheveux et couvre-chef.
+   * col : couleur de l'équipe (veste) ; v : numéro de l'équipier, qui fait varier visage, cheveux, barbe,
+   * lunettes et couvre-chef.
    */
   constructor(col: string, v = 0) {
-    const tones = ['#e2b08a', '#c58b64', '#8f5d3e', '#f0c9a8', '#a8714d'], hairs = ['#2b1d14', '#6b4423', '#d6b06a', '#141414', '#8a3b1c'];
-    const skin = mat(tones[v % tones.length], 0.65), hair = mat(hairs[(v * 3 + 1) % hairs.length], 0.9);
-    const jacket = mat(col, 0.55), panel = mat(shade(col, -0.45), 0.6), light = mat(shade(col, 0.55), 0.6);
-    const pants = mat('#1b2631', 0.85), pad = mat('#3b4752', 0.8), boot = mat('#2b3035', 0.55), sole = mat('#e9ecee', 0.6);
+    const tones = ['#e0ac86', '#c08560', '#8a5a3c', '#efc6a4', '#a66f4b'], hairs = ['#2b1d14', '#6b4423', '#c9a062', '#141414', '#8a3b1c'];
+    const skinC = tones[v % tones.length], hairC = hairs[(v * 3 + 1) % hairs.length];
+    const skin = mat(skinC, 0.6), skinD = mat(shade(skinC, -0.18), 0.65), lip = mat(shade(skinC, -0.32), 0.5), hair = mat(hairC, 0.9);
+    const jacket = mat(col, 0.5), panel = mat(shade(col, -0.45), 0.6), light = mat('#d9dde0', 0.35, 0.3);
+    const pants = mat('#1b2631', 0.85), pad = mat('#3b4752', 0.8), boot = mat('#2b3035', 0.5), sole = mat('#e9ecee', 0.6);
     const glove = mat('#22272c', 0.75), strap = mat('#30363c', 0.7), vestM = mat('#2a3036', 0.6), accent = mat('#ff6a1f', 0.6);
-    const glass = mat('#0d1418', 0.08, 0.6), white = mat('#f3f4f2', 0.5);
+    const glass = mat('#0d1418', 0.08, 0.6), frame = mat('#e8ecef', 0.4), eyeW = mat('#f4f1ea', 0.3), iris = mat(['#3b2a1a', '#2d5a7a', '#4a6a3a', '#1c1c1c'][v % 4], 0.2);
+    const beard = v % 5 === 2, pony = v % 5 === 1, shades = v % 2 === 0, beanie = v % 4 === 3;
     this.root.add(this.hips); this.hips.position.y = 0.95;
     // --- bassin : salopette, ceinture du gilet ---
     bake(this.hips, [
-      [CAP(0.16, 0.14), pants, [0, -0.01, 0], [0, 0, Math.PI / 2], [1, 1, 0.78]],
-      [new T.TorusGeometry(0.15, 0.022, 6, 18), strap, [0, 0.07, 0], [Math.PI / 2, 0, 0], [1.05, 0.8, 1]],
+      [SPH(1, 18, 12), pants, [0, -0.02, 0], [0, 0, 0], [0.17, 0.12, 0.12]],
+      [new T.TorusGeometry(0.155, 0.02, 6, 20), strap, [0, 0.07, 0], [Math.PI / 2, 0, 0], [1.05, 0.78, 1]],
     ]);
     for (const s of [-1, 1]) {
-      const th = new T.Group(); th.position.set(s * 0.1, -0.04, 0); this.hips.add(th);
-      bake(th, [[CAP(0.088, THIGH - 0.13), pants, [0, -THIGH / 2, 0], [0, 0, 0], [1, 1, 1.05]]]);
+      const th = new T.Group(); th.position.set(s * 0.095, -0.05, 0); this.hips.add(th);
+      bake(th, [[limb(0.092, 0.068, THIGH - 0.14, 0.1, 0.7), pants, [0, -THIGH / 2, 0], [0, 0, 0], [1, 1, 1.05]]]);
       const kn = new T.Group(); kn.position.y = -THIGH; th.add(kn);
       bake(kn, [
-        [CAP(0.072, SHIN - 0.13), pants, [0, -SHIN / 2, 0]],
-        [new T.BoxGeometry(0.11, 0.15, 0.05), pad, [0, -0.06, -0.07], [0.1, 0, 0]], // genouillère
-        [new T.CylinderGeometry(0.075, 0.07, 0.14, 12), boot, [0, -SHIN + 0.07, 0]], // tige de botte
+        [limb(0.066, 0.05, SHIN - 0.14, 0.14, 0.72), pants, [0, -SHIN / 2, 0]],
+        [SPH(1, 12, 8), pad, [0, -0.02, -0.055], [0, 0, 0], [0.06, 0.08, 0.035]], // genouillère
+        [new T.CylinderGeometry(0.068, 0.062, 0.16, 14), boot, [0, -SHIN + 0.07, 0]], // tige de botte
+        [new T.TorusGeometry(0.068, 0.008, 6, 16), panel, [0, -SHIN + 0.15, 0], [Math.PI / 2, 0, 0]],
       ]);
       const ft = new T.Group(); ft.position.y = -SHIN; kn.add(ft);
       bake(ft, [
-        [CAP(0.058, 0.17), boot, [0, -0.015, -0.05], [Math.PI / 2, 0, 0], [1, 1, 0.75]],
-        [new T.BoxGeometry(0.115, 0.02, 0.28), sole, [0, -0.06, -0.05]],
+        [sculpt(new T.SphereGeometry(1, 16, 10), q => { q.x *= 0.055; q.y *= 0.045; q.z *= q.z < 0 ? 0.16 : 0.07; q.y += q.z < 0 ? -0.004 : 0; }), boot, [0, -0.025, -0.045]],
+        [new T.BoxGeometry(0.11, 0.022, 0.27), sole, [0, -0.062, -0.05]],
       ]);
       this.th.push(th); this.kn.push(kn); this.ft.push(ft);
     }
-    // --- tronc : veste de quart à panneaux sombres, gilet gonflable à sangles ---
+    // --- tronc : veste de quart, gilet gonflable à sangles ---
     this.hips.add(this.spine); this.spine.position.y = 0.08;
     bake(this.spine, [
-      [CAP(0.165, 0.2), jacket, [0, 0.15, 0], [0, 0, 0], [1.05, 1, 0.82]],
+      [SPH(1, 20, 14), jacket, [0, 0.13, 0], [0, 0, 0], [0.165, 0.17, 0.118]],
+      [new T.TorusGeometry(0.16, 0.012, 6, 22), panel, [0, 0.0, 0], [Math.PI / 2, 0, 0], [1.02, 0.74, 1]], // bas de veste
     ]);
     this.spine.add(this.chest); this.chest.position.y = 0.3;
     {
       const P: Piece[] = [
-        [CAP(0.19, 0.15), jacket, [0, 0.05, 0], [0, 0, 0], [1.13, 1, 0.82]],
-        [new T.BoxGeometry(0.012, 0.32, 0.01), panel, [0, 0.06, -0.158]], // fermeture éclair
-        [new T.CylinderGeometry(0.105, 0.125, 0.11, 14, 1, true), panel, [0, 0.245, 0]], // col montant
-        [CAP(0.055, 0.2), vestM, [0, 0.215, 0.05], [0, 0, Math.PI / 2], [1, 1, 1.2]], // gilet gonflable autour du cou
-        [new T.BoxGeometry(0.21, 0.015, 0.012), accent, [0, 0.2, -0.105]], // liseré du gilet
+        [chestGeo(), jacket, [0, 0.03, 0]],
+        [new T.BoxGeometry(0.01, 0.3, 0.008), panel, [0, 0.02, -0.142]], // fermeture éclair
+        [new T.CylinderGeometry(0.08, 0.1, 0.1, 16, 1, true), jacket, [0, 0.215, 0.005]], // col montant
+        [new T.TorusGeometry(0.08, 0.009, 6, 18), panel, [0, 0.265, 0.005], [Math.PI / 2, 0, 0]],
+        [new T.TorusGeometry(0.105, 0.03, 8, 22), vestM, [0, 0.175, 0.015], [Math.PI / 2 + 0.15, 0, 0], [1.08, 1, 1]], // gilet gonflable autour du cou
+        [new T.TorusGeometry(0.105, 0.006, 4, 22, Math.PI), accent, [0, 0.165, 0.0], [Math.PI / 2 + 0.15, 0, Math.PI], [1.08, 1.25, 1]], // liseré du gilet
       ];
       for (const sx of [-1, 1]) {
-        P.push([new T.BoxGeometry(0.05, 0.36, 0.02), strap, [sx * 0.09, 0.05, -0.16], [0.08, 0, 0]]); // sangles devant
-        P.push([new T.BoxGeometry(0.05, 0.3, 0.02), strap, [sx * 0.09, 0.06, 0.15], [-0.08, 0, 0]]);  // et dans le dos
-        P.push([SPH(0.085, 12, 10), jacket, [sx * 0.21, 0.15, 0], [0, 0, 0], [1, 0.9, 1]]); // épaules
-        P.push([new T.BoxGeometry(0.06, 0.012, 0.012), light, [sx * 0.12, -0.02, -0.162]]); // bande réfléchissante
-        P.push([new T.BoxGeometry(0.02, 0.3, 0.12), panel, [sx * 0.205, 0.0, 0.0]]); // flanc sombre
+        P.push([new T.BoxGeometry(0.045, 0.3, 0.012), strap, [sx * 0.08, 0.0, -0.138], [0.1, 0, sx * -0.08]]); // sangles devant
+        P.push([new T.BoxGeometry(0.045, 0.28, 0.012), strap, [sx * 0.08, 0.02, 0.128], [-0.1, 0, sx * 0.08]]);  // et dans le dos
+        P.push([SPH(1, 14, 10), jacket, [sx * 0.195, 0.11, 0], [0, 0, sx * -0.4], [0.072, 0.06, 0.075]]); // épaules (deltoïdes)
+        P.push([new T.BoxGeometry(0.07, 0.012, 0.006), light, [sx * 0.11, -0.05, -0.136], [0, 0, 0]]); // bande réfléchissante
+        P.push([sculpt(new T.BoxGeometry(0.02, 0.28, 0.17, 1, 6, 1), q => { q.z *= 1 - 2.5 * q.y * q.y; }), panel, [sx * 0.19, -0.03, 0.0]]); // flanc sombre
       }
       bake(this.chest, P);
     }
-    // --- cou, tête : visage, oreilles, cheveux, casquette ou bonnet, lunettes ---
-    this.chest.add(this.neck); this.neck.position.y = 0.27;
-    bake(this.neck, [[new T.CylinderGeometry(0.048, 0.055, 0.1, 10), skin, [0, 0.03, 0]]]);
-    this.neck.add(this.head); this.head.position.y = 0.11;
+    // --- cou, tête : visage sculpté, yeux, sourcils, nez, bouche, oreilles, cheveux, barbe ; casquette ou bonnet ---
+    this.chest.add(this.neck); this.neck.position.y = 0.25;
+    bake(this.neck, [
+      [new T.CylinderGeometry(0.044, 0.052, 0.12, 12), skin, [0, 0.04, 0.008]],
+      [new T.BoxGeometry(0.02, 0.06, 0.02), skinD, [0, 0.02, -0.04], [0.3, 0, 0]], // pomme d'Adam / gorge
+    ]);
+    this.neck.add(this.head); this.head.position.y = 0.13;
     {
       const capCol = v % 3 === 0 ? col : v % 3 === 1 ? '#f2f2ee' : '#1f2a36';
-      const capM = mat(capCol, 0.7);
+      const capM = mat(capCol, 0.7), R = 0.098;
       const P: Piece[] = [
-        [SPH(0.102, 18, 14), skin, [0, 0, 0], [0, 0, 0], [0.95, 1.12, 1.05]],
-        [SPH(0.07, 12, 10), skin, [0, -0.06, -0.035], [0, 0, 0], [1.05, 0.75, 1]], // mâchoire
-        [new T.ConeGeometry(0.018, 0.045, 8), skin, [0, -0.01, -0.112], [-Math.PI / 2 + 0.25, 0, 0]], // nez
-        [new T.CylinderGeometry(0.113, 0.11, 0.028, 16, 1, true, Math.PI - 0.95, 1.9), glass, [0, 0.022, 0.004], [0, 0, 0], [0.97, 1, 1.04]], // lunettes enveloppantes
-        [SPH(0.026, 8, 6), skin, [-0.098, 0.0, 0.0], [0, 0, 0], [0.5, 1, 0.8]], [SPH(0.026, 8, 6), skin, [0.098, 0.0, 0.0], [0, 0, 0], [0.5, 1, 0.8]], // oreilles
-        [SPH(0.106, 16, 10, ), hair, [0, 0.0, 0.018], [0, 0, 0], [0.98, 1.0, 1.02]], // cheveux (arrière du crâne)
+        [headGeo(R, beard ? 0.9 : v % 2 ? 0.4 : 0.7), skin, [0, 0, 0]],
+        // nez : arête et bout, ailes
+        [sculpt(new T.BoxGeometry(0.018, 0.05, 0.026, 1, 3, 1), q => { q.x *= 1 + (0.025 - q.y) * 12; q.z -= (0.025 - q.y) * 0.25; }), skin, [0, -0.008, -0.096], [-0.12, 0, 0]],
+        [SPH(0.012, 10, 8), skin, [0, -0.033, -0.109]],
+        [SPH(0.009, 8, 6), skin, [-0.012, -0.036, -0.101]], [SPH(0.009, 8, 6), skin, [0.012, -0.036, -0.101]],
+        // bouche
+        [new T.CapsuleGeometry(0.0055, 0.03, 3, 8), lip, [0, -0.06, -0.093], [0, 0, Math.PI / 2], [1, 1, 0.7]],
+        [new T.CapsuleGeometry(0.004, 0.024, 3, 8), lip, [0, -0.068, -0.091], [0, 0, Math.PI / 2], [1, 1, 0.7]],
+        // oreilles
+        [SPH(1, 10, 8), skin, [-0.088, -0.005, 0.008], [0, 0, 0], [0.012, 0.03, 0.02]], [SPH(1, 10, 8), skin, [0.088, -0.005, 0.008], [0, 0, 0], [0.012, 0.03, 0.02]],
+        // cheveux : calotte arrière et côtés
+        [new T.SphereGeometry(R * 1.04, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.62), hair, [0, 0.008, 0.012], [-0.45, 0, 0], [0.92, 1.12, 1.04]],
       ];
-      if (v % 4 === 3) {
-        // bonnet
-        P.push([new T.SphereGeometry(0.112, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), capM, [0, 0.025, 0.005]]);
-        P.push([new T.CylinderGeometry(0.112, 0.112, 0.035, 16, 1, true), mat(shade(capCol, -0.3), 0.8), [0, 0.035, 0.005]]);
+      // yeux (cachés derrière les lunettes de soleil pour certains), sourcils
+      for (const sx of [-1, 1]) {
+        P.push([SPH(0.0125, 10, 8), eyeW, [sx * 0.03, 0.012, -0.08]]);
+        P.push([SPH(0.0062, 8, 6), iris, [sx * 0.03, 0.012, -0.0915]]);
+        P.push([new T.BoxGeometry(0.03, 0.006, 0.008), hair, [sx * 0.031, 0.034, -0.091], [0.1, 0, sx * -0.12]]);
+        P.push([new T.BoxGeometry(0.008, 0.035, 0.012), hair, [sx * 0.082, 0.0, -0.035], [0, 0, 0]]); // pattes
+      }
+      if (shades) {
+        P.push([new T.CylinderGeometry(R * 1.03, R * 1.0, 0.026, 18, 1, true, Math.PI - 0.95, 1.9), glass, [0, 0.014, 0.002], [0, 0, 0], [0.92, 1, 1.02]]);
+        P.push([new T.CylinderGeometry(R * 1.035, R * 1.035, 0.006, 18, 1, true, Math.PI - 0.95, 1.9), frame, [0, 0.028, 0.002], [0, 0, 0], [0.92, 1, 1.02]]);
+      }
+      if (beard) {
+        // barbe courte qui suit la mâchoire, moustache
+        P.push([sculpt(new T.SphereGeometry(R * 1.02, 22, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.4), q => { q.x *= 0.92; q.y *= 1.12; }), hair, [0, -0.004, 0.0]]);
+        P.push([new T.CapsuleGeometry(0.006, 0.034, 3, 8), hair, [0, -0.051, -0.094], [0, 0, Math.PI / 2], [1, 1, 0.8]]);
+      }
+      if (pony) {
+        // queue de cheval qui sort sous la casquette
+        P.push([limb(0.022, 0.012, 0.13, 0.25, 0.7), hair, [0, -0.06, 0.11], [0.35, 0, 0]]);
+        P.push([new T.TorusGeometry(0.016, 0.005, 5, 10), panel, [0, 0.0, 0.1], [Math.PI / 2 - 0.35, 0, 0]]);
+      }
+      if (beanie) {
+        P.push([new T.SphereGeometry(R * 1.1, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.55), capM, [0, 0.022, 0.006], [0, 0, 0], [0.94, 1.08, 1.04]]);
+        P.push([new T.CylinderGeometry(R * 1.03, R * 1.03, 0.04, 18, 1, true), mat(shade(capCol, -0.3), 0.8), [0, 0.03, 0.006], [0, 0, 0], [0.94, 1, 1.04]]);
       } else {
-        // casquette à visière
-        P.push([new T.SphereGeometry(0.11, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), capM, [0, 0.035, 0.005]]);
-        P.push([new T.CylinderGeometry(0.075, 0.075, 0.008, 16, 1, false, -Math.PI / 2 - 1.1, 2.2), capM, [0, 0.04, -0.07], [0.12, 0, 0], [1.1, 1, 1.25]]);
-        P.push([SPH(0.012, 6, 4), white, [0, 0.145, 0.005]]);
+        // casquette : calotte, visière courbe, bouton ; ouverture à l'arrière
+        P.push([new T.SphereGeometry(R * 1.07, 18, 10, 0, Math.PI * 2, 0, Math.PI * 0.5), capM, [0, 0.03, 0.006], [0, 0, 0], [0.93, 0.95, 1.03]]);
+        P.push([sculpt(new T.CylinderGeometry(0.075, 0.075, 0.006, 18, 1, false, -Math.PI / 2 - 1.1, 2.2), q => { q.y -= q.x * q.x * 2.2; }), capM, [0, 0.036, -0.066], [0.16, 0, 0], [1.05, 1, 1.25]]);
+        P.push([SPH(0.01, 6, 4), capM, [0, 0.135, 0.006]]);
+        P.push([new T.TorusGeometry(R * 1.0, 0.005, 4, 20), mat(shade(capCol, -0.25), 0.7), [0, 0.034, 0.006], [Math.PI / 2, 0, 0], [0.93, 1.03, 1]]);
       }
       bake(this.head, P);
     }
-    // --- bras : manches, poignets sombres, gants ---
+    // --- bras : manches fuselées, poignets, mains à doigts (mitaines : bouts des doigts nus) ---
     for (const s of [-1, 1]) {
-      const sh = new T.Group(); sh.position.set(s * 0.235, 0.15, 0); this.chest.add(sh);
-      bake(sh, [[CAP(0.064, UP - 0.1), jacket, [0, -UP / 2, 0]], [new T.BoxGeometry(0.012, UP * 0.8, 0.02), panel, [s * 0.055, -UP / 2, 0]]]);
+      const sh = new T.Group(); sh.position.set(s * 0.215, 0.13, 0); this.chest.add(sh);
+      bake(sh, [[limb(0.062, 0.05, UP - 0.1, 0.12, 0.7), jacket, [0, -UP / 2, 0]], [new T.BoxGeometry(0.01, UP * 0.75, 0.02), panel, [s * 0.058, -UP / 2, 0]]]);
       const el = new T.Group(); el.position.y = -UP; sh.add(el);
       bake(el, [
-        [CAP(0.055, FORE - 0.1), jacket, [0, -FORE / 2, 0]],
-        [new T.CylinderGeometry(0.052, 0.052, 0.05, 10), panel, [0, -FORE + 0.04, 0]], // poignet
-        [new T.BoxGeometry(0.07, 0.085, 0.035), glove, [0, -FORE - 0.035, 0]], // paume
-        [CAP(0.014, 0.035), glove, [s * -0.035, -FORE - 0.02, -0.02], [0.4, 0, s * 0.5]], // pouce
-        [new T.BoxGeometry(0.066, 0.04, 0.03), glove, [0, -FORE - 0.085, -0.008], [0.5, 0, 0]], // doigts repliés
+        [limb(0.052, 0.044, FORE - 0.09, 0.1, 0.75), jacket, [0, -FORE / 2, 0]],
+        [new T.CylinderGeometry(0.047, 0.049, 0.05, 12), panel, [0, -FORE + 0.035, 0]], // poignet en néoprène
       ]);
-      this.sh.push(sh); this.el.push(el);
+      const wr = new T.Group(); wr.position.y = -FORE; el.add(wr);
+      const hp: Piece[] = [
+        [SPH(1, 12, 10), glove, [0, -0.04, 0], [0, 0, 0], [0.04, 0.05, 0.02]], // paume
+        [limb(0.012, 0.011, 0.03), glove, [s * -0.035, -0.035, -0.022], [0.6, 0, s * 0.6]], // pouce
+        [SPH(0.011, 6, 5), skin, [s * -0.046, -0.06, -0.038]],
+      ];
+      for (let f = 0; f < 4; f++) {
+        const fx = (f - 1.5) * 0.017;
+        hp.push([limb(0.0095, 0.009, 0.022), glove, [fx, -0.094, -0.012], [0.7, 0, 0]]);     // première phalange (mitaine)
+        hp.push([limb(0.0085, 0.008, 0.016 - Math.abs(f - 1.5) * 0.003), skin, [fx, -0.108, -0.035], [1.9, 0, 0]]); // bout des doigts replié
+      }
+      bake(wr, hp);
+      this.sh.push(sh); this.el.push(el); this.wr.push(wr);
     }
   }
 
@@ -198,7 +293,8 @@ export class Skipper {
     this.hips.rotation.set(0, 0, p.lean * 0.35);
     this.spine.rotation.set(-p.bend * 0.6 - c * 0.25, 0, p.lean * 0.4);
     this.chest.rotation.set(-p.bend * 0.4, walk != null ? Math.sin(walk) * 0.15 : 0, p.lean * 0.25 + Math.sin(p.t * 1.3) * 0.015);
-    this.neck.rotation.set(p.bend * 0.5 + c * 0.2, p.look, -p.lean * 0.5);
+    this.neck.rotation.set(p.bend * 0.5 + c * 0.2 + (p.nod ?? 0) * 0.5, p.look, -p.lean * 0.5);
+    this.head.rotation.x = (p.nod ?? 0) * 0.5;
     // jambes : genoux fléchis vers l'avant (amortissent la houle), pas de marche ; assis : cuisses à l'horizontale
     for (let i = 0; i < 2; i++) {
       const s = i ? 1 : -1, ph = walk != null ? Math.sin(walk + (i ? Math.PI : 0)) : 0;

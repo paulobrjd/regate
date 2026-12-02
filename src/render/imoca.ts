@@ -1,6 +1,7 @@
 // Modèle 3D d'IMOCA 60 : carène à étrave ronde et bouchains vifs, pont, casquette, cockpit, accastillage,
 // mât-aile, gréement, quille pendulaire à bulbe, foils en C, safrans. Unités : mètres, étrave vers -z, tribord vers +x.
 import * as T from 'three';
+import { drawPurpanLogo, isPurpan, PURPAN } from './purpan';
 
 export const L = 18.28;
 const sm = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -61,6 +62,18 @@ export function liveryTex(col: string, name: string, num: string): T.CanvasTextu
   const band = (y0: number, y1: number, flipX: boolean, flipY: boolean) => {
     x.save(); x.beginPath(); x.rect(0, y0, W, y1 - y0); x.clip();
     x.translate(flipX ? W : 0, flipY ? y1 + y0 : 0); x.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    if (isPurpan(col)) {
+      // Cirés de Purpan : coque blanche, double filet marine au livet, logo et nom du club, numéro
+      const h = y1 - y0;
+      x.fillStyle = '#f6f7f6'; x.fillRect(0, y0, W, h);
+      x.fillStyle = PURPAN; x.fillRect(0, y0, W, h * 0.12); x.fillRect(0, y0 + h * 0.17, W, h * 0.04);
+      x.fillStyle = PURPAN; x.fillRect(0, y1 - h * 0.1, W, h * 0.1); // bande de flottaison marine
+      x.save(); x.translate(W * 0.2, y0 + h * 0.6); x.scale(1.6, 1); drawPurpanLogo(x, 0, 0, h * 0.62, PURPAN, '#f6f7f6', false); x.restore();
+      x.fillStyle = PURPAN; x.textBaseline = 'middle'; x.font = `700 ${Math.round(h * 0.34)}px "Barlow Condensed", sans-serif`;
+      x.fillText('LES CIRÉS DE PURPAN', W * 0.3, y0 + h * 0.55);
+      x.font = `800 ${Math.round(h * 0.3)}px "Barlow Condensed", sans-serif`; x.fillText('FRA ' + num, W * 0.78, y0 + h * 0.55);
+      x.restore(); return;
+    }
     x.fillStyle = col; x.fillRect(0, y0, W, y1 - y0);
     // vague blanche de l'étrave vers l'arrière
     x.fillStyle = 'rgba(255,255,255,.92)'; x.beginPath();

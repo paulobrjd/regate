@@ -17,10 +17,11 @@ import { buildCotier, COTIER_GEO } from './cotier';
 import { Crew } from './crew';
 import { Rope, braidTex } from './rope';
 import { Decor } from './decor';
+import { cotMainTex, cotHeadTex } from './sails';
 import { Skipper } from './skipper';
 import { raceMark, lineTower, FloatLine, palette } from './marks';
 
-const NU = 14, NV = 24;
+const NU = 20, NV = 32;
 
 /** Ligne moyenne d'un profil d'aile (NACA 4 chiffres), normalisée à 1 au creux maximal situé en p. */
 function camberLine(u: number, p: number): number {
@@ -66,8 +67,11 @@ export class Scene3D {
   private ring: T.Mesh<T.RingGeometry, T.MeshBasicMaterial>;
   private line: T.Line<T.BufferGeometry, T.LineDashedMaterial>;
   private boats3 = new Map<number, Rec>();
-  private tg = new T.BufferGeometry(); private tP = new Float32Array(4 * 3 * 2 * 3); private tC = new Float32Array(4 * 3 * 2 * 3);
+  private tg = new T.BufferGeometry(); private tP = new Float32Array(6 * 4 * 2 * 3); private tC = new Float32Array(6 * 4 * 2 * 3);
+  private mtg = new T.BufferGeometry(); private mtP = new Float32Array(4 * 4 * 2 * 3); private mtC = new Float32Array(4 * 4 * 2 * 3); private mtells: T.LineSegments | null = null;
   private tells: T.LineSegments;
+  /** Temps de course (négatif avant le départ), pour l'équipage. */
+  private raceT = 0;
   private dotTex: T.CanvasTexture;
   private wake: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
   private spray: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
@@ -413,9 +417,9 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     return g;
   }
   private headTexs = new Map<string, T.CanvasTexture>();
-  private headMap(id: string, col: string): T.CanvasTexture {
-    const k = id + col; let t = this.headTexs.get(k);
-    if (!t) { t = headTex(id, col); this.headTexs.set(k, t); }
+  private headMap(id: string, col: string, cot = false): T.CanvasTexture {
+    const k = id + col + cot; let t = this.headTexs.get(k);
+    if (!t) { t = cot ? cotHeadTex(id, col) : headTex(id, col); this.headTexs.set(k, t); }
     return t;
   }
 
@@ -423,9 +427,9 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const yaw = new T.Group(), roll = new T.Group(); yaw.add(roll);
     const cot = b.cls.id === 'cotier', geo = cot ? COTIER_GEO : IMOCA_GEO;
     const parts = cot ? buildCotier(roll, b.col, b.name, num) : buildImoca(roll, b.col, b.name, num);
-    const mg = this.grid(), main = new T.Mesh(mg, new T.MeshStandardMaterial({ map: mainTex(num, b.col, b.name), side: T.DoubleSide, roughness: 0.55, metalness: 0.05 }));
+    const mg = this.grid(), main = new T.Mesh(mg, new T.MeshStandardMaterial({ map: cot ? cotMainTex(num, b.col, b.name) : mainTex(num, b.col, b.name), side: T.DoubleSide, roughness: 0.55, metalness: 0.05 }));
     main.castShadow = true; parts.boomG.add(main);
-    const hg = this.grid(), hmesh = new T.Mesh(hg, new T.MeshStandardMaterial({ map: this.headMap(b.cls.heads[0].id, b.col), side: T.DoubleSide, roughness: 0.6, transparent: true, opacity: 0.97 }));
+    const hg = this.grid(), hmesh = new T.Mesh(hg, new T.MeshStandardMaterial({ map: this.headMap(b.cls.heads[0].id, b.col, cot), side: T.DoubleSide, roughness: 0.6, transparent: true, opacity: 0.97, alphaTest: 0.02 }));
     hmesh.castShadow = true; roll.add(hmesh);
     // feux de navigation (la nuit) : tricolore en tête de mât, rouge à bâbord, vert à tribord, blanc arrière
     const navG = new T.Group(); navG.visible = false; roll.add(navG);
@@ -463,6 +467,8 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
         let x = side * camber * ch * 0.14 * bulge * (1 - v * 0.2) * (0.85 + 0.3 * Math.sin(Math.PI * Math.min(1, v * 1.3))) + side * u * ch * twist;
         // ondulation qui court du guindant vers la chute, plus forte sur la chute
         x += Math.sin(tm * speed - u * 7 + v * 4) * flut * Math.pow(u, 1.6) * batten + Math.sin(tm * speed * 1.7 - u * 13) * flut * 0.3 * Math.pow(u, 3);
+        // entre deux lattes, la chute se creuse un peu (festons) ; les lattes, elles, restent droites
+        x += side * camber * ch * 0.035 * Math.pow(u, 3) * Math.pow(Math.sin(Math.PI * (v + 0.02) * 5), 2) * (v < 0.82 ? 1 : 0.3);
         p[k++] = x; p[k++] = v * h + 0.05; p[k++] = u * ch - 0.1 * Math.sin(Math.PI * v) ;
       }
     }
@@ -510,23 +516,59 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     }
     r.hg.attributes.position.needsUpdate = true; r.hg.computeVertexNormals(); r.hg.computeBoundingSphere();
     r.clew.copy(C); r.tackPt.copy(A); r.headPt.copy(B);
-    if (r.headId !== id) { r.hmesh.material.map = this.headMap(id, b.col); r.hmesh.material.needsUpdate = true; r.headId = id; }
+    if (r.headId !== id) { r.hmesh.material.map = this.headMap(id, b.col, r.cls === 'cotier'); r.hmesh.material.needsUpdate = true; r.headId = id; }
   }
 
+  /**
+   * Penons : trois paires au guindant du foc (rouge au vent, vert sous le vent), quatre penons de chute au bout des
+   * lattes de la grand-voile. Bien réglé, ils filent à l'horizontale le long de la voile ; mal réglé, ils décrochent
+   * (se lèvent, tournent, battent).
+   */
   private setTells(r: Rec, b: Boat, side: number, tm: number): void {
     if (this.tells.parent !== r.roll) r.roll.add(this.tells);
-    const d = b.headSheet - b.ideal.headSheet, p = (r.hg.attributes.position as T.BufferAttribute).array as Float32Array, tP = this.tP, tC = this.tC; let q = 0;
-    for (const v of [0.3, 0.55]) for (const w of [-1, 1]) {
-      const j = Math.round(v * NV), i = 1, o = (j * (NU + 1) + i) * 3;
-      let x = p[o] + w * side * 0.04, y = p[o + 1], z = p[o + 2];
-      const stall = w < 0 ? d > 0.06 || b.knock > 0 : d < -0.06, amp = stall ? 0.14 : 0.02, ph = tm * (stall ? 17 : 9) + v * 7 + w;
-      const col = w < 0 ? [0.86, 0.15, 0.2] : [0.15, 0.75, 0.35];
-      for (let s = 0; s < 3; s++) {
-        const nx = x + w * side * (stall ? 0.03 : 0.008) + Math.sin(ph + s * 1.7) * amp, ny = y + (stall ? (w < 0 ? 0.05 : -0.08) : -0.006) + Math.cos(ph * 1.3 + s) * amp * 0.6, nz = z + (stall ? 0.05 : 0.13);
-        tP[q] = x; tP[q + 1] = y; tP[q + 2] = z; tP[q + 3] = nx; tP[q + 4] = ny; tP[q + 5] = nz; tC.set(col, q); tC.set(col, q + 3); q += 6; x = nx; y = ny; z = nz;
-      }
+    if (!this.mtells) {
+      this.mtg.setAttribute('position', new T.BufferAttribute(this.mtP, 3)); this.mtg.setAttribute('color', new T.BufferAttribute(this.mtC, 3));
+      this.mtells = new T.LineSegments(this.mtg, new T.LineBasicMaterial({ vertexColors: true })); this.mtells.frustumCulled = false;
     }
+    if (this.mtells.parent !== r.boomG) r.boomG.add(this.mtells);
+    const SEG = 4, LEN = 0.17;
+    const d = b.headSheet - b.ideal.headSheet, p = (r.hg.attributes.position as T.BufferAttribute).array as Float32Array, tP = this.tP, tC = this.tC; let q = 0;
+    const streamer = (P: Float32Array, C: Float32Array, q0: number, x: number, y: number, z: number, dx: number, dy: number, dz: number, nx: number, nz: number, stall: number, lift: number, ph: number, col: number[]) => {
+      let qq = q0;
+      for (let s = 0; s < SEG; s++) {
+        const k = (s + 1) / SEG, amp = (0.008 + stall * 0.05) * k;
+        const wob = Math.sin(ph + s * 1.9) * amp, wob2 = Math.cos(ph * 1.3 + s * 1.1) * amp;
+        // bien réglé : le long de la corde ; décroché : il se relève et part vers l'avant/le haut
+        const fx = dx * (1 - stall * 0.8) + nx * stall * 0.4, fy = dy * (1 - stall) + lift * stall, fz = dz * (1 - stall * 0.8) + nz * stall * 0.4;
+        const L = LEN / SEG, nxp = x + fx * L + nx * wob, nyp = y + fy * L - 0.004 * (1 - stall) + wob2, nzp = z + fz * L + nz * wob;
+        P[qq] = x; P[qq + 1] = y; P[qq + 2] = z; P[qq + 3] = nxp; P[qq + 4] = nyp; P[qq + 5] = nzp; C.set(col, qq); C.set(col, qq + 3); qq += 6;
+        x = nxp; y = nyp; z = nzp;
+      }
+      return qq;
+    };
+    // foc : guindant
+    for (const v of [0.25, 0.5, 0.72]) for (const w of [-1, 1]) {
+      const j = Math.round(v * NV), o = (j * (NU + 1) + 1) * 3, o2 = o + 3;
+      let dx = p[o2] - p[o], dy = p[o2 + 1] - p[o + 1], dz = p[o2 + 2] - p[o + 2]; const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+      let nx = dz, nz = -dx; const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl; if (nx * side < 0) { nx = -nx; nz = -nz; }
+      const st = w < 0 ? (d > 0.06 || b.knock > 0 ? 1 : clamp((d - 0.02) / 0.04, 0, 1)) : clamp((-d - 0.03) / 0.04, 0, 1);
+      const col = w < 0 ? [0.86, 0.15, 0.2] : [0.15, 0.75, 0.35];
+      q = streamer(tP, tC, q, p[o] + nx * w * 0.012, p[o + 1], p[o + 2] + nz * w * 0.012, dx, dy, dz, nx * w, nz * w, st, w < 0 ? 0.6 : -0.6, tm * (9 + st * 9) + v * 7 + w, col);
+    }
+    this.tg.setDrawRange(0, q / 3);
     this.tg.attributes.position.needsUpdate = true; this.tg.attributes.color.needsUpdate = true;
+    // grand-voile : penons de chute (ils décrochent quand on borde trop, battent quand la voile faseye)
+    const m = (r.mg.attributes.position as T.BufferAttribute).array as Float32Array, dm = b.mainSheet - b.ideal.mainSheet, luff = r.sail.luffM;
+    let k = 0;
+    for (const v of [0.18, 0.38, 0.58, 0.8]) {
+      const j = Math.round(v * NV), o = (j * (NU + 1) + NU) * 3, o1 = o - 3;
+      let dx = m[o] - m[o1], dy = m[o + 1] - m[o1 + 1], dz = m[o + 2] - m[o1 + 2]; const l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
+      const st = Math.max(clamp((-dm - 0.04) / 0.06, 0, 1) * (v > 0.5 ? 1 : 0.6), luff * 0.7);
+      const nx = side, col = v > 0.7 ? [0.95, 0.85, 0.1] : [0.86, 0.15, 0.2];
+      k = streamer(this.mtP, this.mtC, k, m[o], m[o + 1], m[o + 2], dx, dy, dz, nx, 0, st, -0.2, tm * (8 + st * 10) + v * 11, col);
+    }
+    this.mtg.setDrawRange(0, k / 3);
+    this.mtg.attributes.position.needsUpdate = true; this.mtg.attributes.color.needsUpdate = true;
   }
 
   private pts(n: number, sz: number[], life: number, alpha: number) {
@@ -596,6 +638,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     }
     if (r.crew) {
       r.crew.visible = camD < 600;
+      r.crew.rt = this.raceT;
       if (r.crew.visible && (camD < 150 || heavy)) r.crew.update(b, r, r.heel, r.roll.rotation.x, camD < 150 ? dt : dt * 3, tm);
       r.crew.men[0].sk.root.visible = r.crew.visible && !(isMe && pov); // en vue cockpit, on est le barreur
     }
@@ -834,6 +877,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
   }
 
   render(g: Game, boats: Boat[], me: Boat, dt: number, rt: number, view: 'pov' | 'chase' | 'tv'): void {
+    this.raceT = g.t;
     this.rt = rt; this.amp = g.waveAmp;
     (this.wU.rot.value as T.Vector2).set(SWELL.c, SWELL.s);
     this.wU.chop.value = clamp(0.35 + me.tws / 16, 0.35, 2.2);
