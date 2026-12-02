@@ -25,13 +25,13 @@ export const TRAV_T = 0.95;
 export const TILLER_L = 2.0, EXT_L = 1.15;
 
 /** Tambour de winch strié (on le voit tourner). */
-function drumTex(): T.CanvasTexture {
+export function drumTex(): T.CanvasTexture {
   const c = document.createElement('canvas'); c.width = 64; c.height = 8; const x = c.getContext('2d')!;
   x.fillStyle = '#cfd4d8'; x.fillRect(0, 0, 64, 8); x.fillStyle = '#7d858b'; for (let i = 0; i < 64; i += 8) x.fillRect(i, 0, 3, 8);
   return new T.CanvasTexture(c);
 }
 /** Carbone tissé. */
-function carbonTex(): T.CanvasTexture {
+export function carbonTex(): T.CanvasTexture {
   const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d')!;
   for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) { x.fillStyle = (i + j) % 2 ? '#22282d' : '#14181b'; x.fillRect(i * 8, j * 8, 8, 8); x.fillStyle = 'rgba(255,255,255,.05)'; x.fillRect(i * 8, j * 8, (i + j) % 2 ? 8 : 2, (i + j) % 2 ? 2 : 8); }
   const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(4, 4); return t;
@@ -55,7 +55,7 @@ function sect(t: number, s: number): [number, number] {
 }
 
 /** Livrée de coque : couleur d'équipe, bande blanche, nom et numéro des deux côtés. */
-function liveryTex(col: string, name: string, num: string): T.CanvasTexture {
+export function liveryTex(col: string, name: string, num: string): T.CanvasTexture {
   const W = 2048, H = 512, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d')!;
   x.fillStyle = '#eef1f3'; x.fillRect(0, 0, W, H);
   const band = (y0: number, y1: number, flipX: boolean, flipY: boolean) => {
@@ -100,7 +100,7 @@ function foilShape(chord: number, thick: number): T.Shape {
   return s;
 }
 /** Aile verticale (quille, safran) : profil extrudé vers le bas. */
-function blade(chord: number, thick: number, depth: number, mat: T.Material): T.Mesh {
+export function blade(chord: number, thick: number, depth: number, mat: T.Material): T.Mesh {
   const g = new T.ExtrudeGeometry(foilShape(chord, thick), { depth, bevelEnabled: false, steps: 1 });
   g.rotateX(Math.PI / 2); // extrusion vers -y, corde selon z
   return new T.Mesh(g, mat);
@@ -397,7 +397,9 @@ export function mainTex(num: string, col: string, name: string): T.CanvasTexture
  * J1/J2 en membrane 3Di grise, trinquette J3 plus claire avec bande rouge, Code 0 blanc à laizes rayonnantes,
  * gennaker A3 aux couleurs du bateau avec un grand motif.
  */
-export function headTex(id: string, col: string): T.CanvasTexture {
+export function headTex(id0: string, col: string): T.CanvasTexture {
+  // voiles du monotype côtier : même facture que leurs équivalentes d'IMOCA
+  const label = id0, id = ({ SPI: 'A3', F1: 'J1', F2: 'J2' } as Record<string, string>)[id0] ?? id0;
   const W = 512, H = 1024, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d')!;
   const fibers = (a: string, n: number) => { x.strokeStyle = a; x.lineWidth = 2; for (let i = -n; i < n * 2; i++) { x.beginPath(); x.moveTo(0, H - i * 40); x.quadraticCurveTo(W * 0.5, H * 0.5 - i * 30, W, -i * 25); x.stroke(); } };
   const radial = (cx: number, cy: number, a: string, n: number) => { x.strokeStyle = a; x.lineWidth = 3; for (let i = 0; i <= n; i++) { const t = i / n; x.beginPath(); x.moveTo(cx, cy); x.lineTo(t * W * 1.4 - W * 0.2, H); x.stroke(); } };
@@ -423,7 +425,7 @@ export function headTex(id: string, col: string): T.CanvasTexture {
     tape('rgba(20,25,30,.45)', 14);
     if (id === 'J3') { x.fillStyle = '#c8371e'; x.fillRect(0, H - 70, W, 50); }
     else { x.fillStyle = col; x.fillRect(0, H - 50, W, 32); }
-    x.fillStyle = id === 'J3' ? 'rgba(30,40,50,.6)' : 'rgba(255,255,255,.55)'; x.font = '800 110px "Barlow Condensed", sans-serif'; x.textAlign = 'center'; x.fillText(id, W * 0.62, H * 0.78);
+    x.fillStyle = id === 'J3' ? 'rgba(30,40,50,.6)' : 'rgba(255,255,255,.55)'; x.font = '800 110px "Barlow Condensed", sans-serif'; x.textAlign = 'center'; x.fillText(label, W * 0.62, H * 0.78);
   }
   const t = new T.CanvasTexture(c); t.anisotropy = 4; return t;
 }

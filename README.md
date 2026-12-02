@@ -1,6 +1,10 @@
 # Régate au large
 
-Simulateur de course au large dans le navigateur (Vite + TypeScript + Three.js) : tu es skipper d'un **IMOCA 60 à foils**, en solitaire.
+Simulateur de régate dans le navigateur (Vite + TypeScript + Three.js). Deux bateaux au choix :
+
+- **Monotype côtier de 10 m** (par défaut) : spi asymétrique sur bout-dehors, quatre équipiers animés chacun à son poste
+  (barreur, régleur de grand-voile, régleur foc/spi, équipier d'avant) qui font le rappel, virent, empannent, envoient et affalent le spi ;
+- **IMOCA 60 à foils**, en solitaire, avec quille pendulaire, foils et ballasts.
 
 ## Lancer le jeu
 

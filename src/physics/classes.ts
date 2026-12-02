@@ -1,4 +1,4 @@
-// Classes de bateaux. Pour l'instant : l'IMOCA 60 à foils (Vendée Globe, Route du Rhum).
+// Classes de bateaux : monotype côtier à 4 équipiers (par défaut) et IMOCA 60 à foils en solitaire.
 // Le moteur est générique : une autre classe = une autre fiche.
 import type { PolarTable } from './polar';
 
@@ -46,6 +46,12 @@ export interface BoatClass {
   polar: PolarTable;
   /** Dimensions pour le rendu. */
   mastH: number; boomL: number;
+  /** Équipage au rappel : nombre, masse totale (kg), bras de levier au rappel (m). */
+  crew?: { n: number; mass: number; arm: number };
+  /** Systèmes de course au large (quille pendulaire, foils, ballasts) présents ? */
+  systems: boolean;
+  /** Texte de présentation. */
+  desc: string;
 }
 
 // Polaire approximative d'un IMOCA à foils de dernière génération (nds).
@@ -95,4 +101,55 @@ export const IMOCA: BoatClass = {
   ],
   polar: { tws: TWS, twa: TWA, v: V },
   mastH: 29, boomL: 7.2,
+  systems: true,
+  desc: 'IMOCA 60 à foils · 18,28 m · 8 t · quille pendulaire · en solitaire',
 };
+
+// Monotype côtier de 10 m à spi asymétrique (polaire approximative, nds).
+const VC: number[][] = [
+  /*   0 */[0, 0, 0, 0, 0, 0, 0, 0, 0],
+  /*  30 */[2.0, 2.6, 3.1, 3.4, 3.6, 3.7, 3.8, 3.8, 3.6],
+  /*  38 */[4.3, 5.2, 5.9, 6.3, 6.5, 6.6, 6.7, 6.7, 6.4],
+  /*  45 */[5.1, 6.1, 6.7, 7.1, 7.3, 7.4, 7.5, 7.5, 7.2],
+  /*  52 */[5.6, 6.6, 7.2, 7.6, 7.8, 7.9, 8.1, 8.1, 7.8],
+  /*  60 */[6.0, 7.0, 7.7, 8.1, 8.4, 8.6, 8.9, 9.0, 8.7],
+  /*  75 */[6.5, 7.7, 8.6, 9.3, 10.0, 10.7, 11.8, 12.6, 12.2],
+  /*  90 */[6.9, 8.3, 9.5, 10.6, 11.7, 12.9, 14.6, 15.6, 15.0],
+  /* 110 */[7.1, 8.7, 10.2, 11.9, 13.5, 15.1, 17.2, 18.4, 17.8],
+  /* 120 */[6.9, 8.5, 10.1, 11.9, 13.7, 15.4, 17.6, 19.0, 18.6],
+  /* 135 */[6.1, 7.7, 9.3, 11.1, 12.9, 14.7, 17.1, 18.7, 18.6],
+  /* 150 */[5.1, 6.5, 7.9, 9.3, 10.9, 12.5, 15.1, 17.1, 17.4],
+  /* 165 */[4.3, 5.5, 6.7, 7.9, 9.1, 10.5, 12.9, 15.1, 15.6],
+  /* 180 */[3.9, 5.0, 6.1, 7.2, 8.3, 9.5, 11.7, 13.9, 14.6],
+];
+
+export const COTIER: BoatClass = {
+  id: 'cotier', name: 'Monotype côtier 10 m',
+  loa: 10, beam: 3.0, lwl: 9.2,
+  mass: 2100, bulb: 900, keelDepth: 2.2, keelMax: 0, keelTime: 12,
+  gm: 1.5,
+  ballastMax: 0, ballastY: 1, ballastFill: 50, ballastTransfer: 30,
+  foilArea: 0, foilCl: 0, foilLever: 1, foilTime: 10,
+  latArea: 1.25,
+  windage: 2.6,
+  wetted: 17, cf: 0.0036, waveA: 0.11,
+  rudLen: 4.0, rudArea: 0.28,
+  main: { id: 'GV', name: 'Grand-voile', area: 42, clmax: 1.4, aopt: 16, cd0: 0.05, ce: 6.2, dmin: -6, dmax: 85, awaMin: 0, change: 0 },
+  reefs: [
+    { area: 1, ce: 1, time: 0 },
+    { area: 0.8, ce: 0.9, time: 25 },
+  ],
+  heads: [
+    { id: 'F1', name: 'Foc médium', area: 29, clmax: 1.35, aopt: 17, cd0: 0.04, ce: 4.6, dmin: 9, dmax: 42, awaMin: 18, change: 16 },
+    { id: 'F2', name: 'Foc de brise', area: 22, clmax: 1.3, aopt: 17, cd0: 0.04, ce: 4.1, dmin: 10, dmax: 42, awaMin: 18, change: 16 },
+    { id: 'SPI', name: 'Spi asymétrique', area: 115, clmax: 1.5, aopt: 26, cd0: 0.08, ce: 6.6, dmin: 22, dmax: 115, awaMin: 58, change: 12, color: '#ff6a1f' },
+  ],
+  polar: { tws: TWS, twa: TWA, v: VC },
+  mastH: 14.2, boomL: 4.3,
+  crew: { n: 4, mass: 340, arm: 1.55 },
+  systems: false,
+  desc: 'Monotype côtier · 10 m · 2,1 t · spi asymétrique · 4 équipiers',
+};
+
+export const CLASSES: Record<string, BoatClass> = { cotier: COTIER, imoca: IMOCA };
+export const classById = (id: string | undefined): BoatClass => CLASSES[id ?? ''] ?? COTIER;

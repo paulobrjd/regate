@@ -158,3 +158,29 @@ describe('événements météo', () => {
     expect(kinds.size).toBe(4);
   });
 });
+
+describe('monotype côtier', () => {
+  it('atteint sa polaire au près, au travers et sous spi', async () => {
+    const { COTIER } = await import('../src/physics/classes');
+    const cc = calibration(COTIER);
+    for (const [tws, twa] of [[12, 45], [12, 90], [16, 135]]) {
+      const c = bestConfig(cc, tws, twa), v = equilibriumSpeed(COTIER, { ...c, keelW: 0, foilLee: 0, foilWind: 0, ballW: 0, ballL: 0 }, tws, twa) / KN;
+      expect(v).toBeGreaterThan(polarSpeed(COTIER.polar, tws, twa) * 0.9);
+      expect(v).toBeLessThan(polarSpeed(COTIER.polar, tws, twa) * 1.1);
+    }
+    // sous spi au portant, voile d'avant au près
+    expect(COTIER.heads[bestConfig(cc, 14, 135).head].id).toBe('SPI');
+    expect(COTIER.heads[bestConfig(cc, 14, 45).head].id).not.toBe('SPI');
+  });
+  it("l'équipage au rappel redresse le bateau", async () => {
+    const { COTIER } = await import('../src/physics/classes');
+    const { rightingMoment } = await import('../src/physics/model');
+    const cfg = { head: 0, reefs: 0, keelW: 0, foilLee: 0, foilWind: 0, ballW: 0, ballL: 0 };
+    const noCrew = { ...COTIER, crew: undefined };
+    expect(rightingMoment(COTIER, cfg, 15 * D, COTIER.mass, 0)).toBeGreaterThan(rightingMoment(noCrew, cfg, 15 * D, COTIER.mass, 0) * 1.3);
+    // pas de système de course au large : les commandes quille / foils / ballast ne font rien
+    const { cmdKeel, cmdFoils, cmdBallast } = await import('../src/physics/boat');
+    const b = mkBoat(COTIER, {}); cmdKeel(b); cmdFoils(b); cmdBallast(b);
+    expect(b.keelT + b.foilPT + b.foilST + b.ballPT + b.ballST).toBe(0);
+  });
+});

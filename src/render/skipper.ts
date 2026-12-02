@@ -15,6 +15,10 @@ export interface Pose {
   /** Où regarde la tête (rad, + à gauche). */
   look: number;
   t: number;
+  /** Assis 0..1 (bassin posé au niveau de la racine, cuisses à l'horizontale vers l'avant du corps). */
+  sit?: number;
+  /** Assis : angle du genou (rad, 0 = jambes tendues, π/2 = tibias à la verticale). */
+  sitKnee?: number;
 }
 
 const std = (c: string, r = 0.7) => new T.MeshStandardMaterial({ color: c, roughness: r });
@@ -94,20 +98,23 @@ export class Skipper {
   }
 
   update(p: Pose): void {
-    const c = p.crouch, walk = p.walk;
-    // bassin : plus bas quand il s'accroupit, balancé quand il marche
-    this.hips.position.y = 0.95 - 0.32 * c + (walk != null ? Math.abs(Math.sin(walk)) * 0.04 : Math.sin(p.t * 1.7) * 0.008);
+    const c = p.crouch, walk = p.walk, sit = p.sit ?? 0, sk = p.sitKnee ?? Math.PI / 2;
+    // bassin : plus bas quand il s'accroupit, balancé quand il marche, posé quand il est assis
+    const stand = 0.95 - 0.32 * c + (walk != null ? Math.abs(Math.sin(walk)) * 0.04 : Math.sin(p.t * 1.7) * 0.008);
+    this.hips.position.y = stand * (1 - sit) + 0.1 * sit;
     this.hips.rotation.set(0, 0, p.lean * 0.35);
     this.spine.rotation.set(-p.bend * 0.6 - c * 0.25, 0, p.lean * 0.4);
     this.chest.rotation.set(-p.bend * 0.4, walk != null ? Math.sin(walk) * 0.15 : 0, p.lean * 0.25 + Math.sin(p.t * 1.3) * 0.015);
     this.neck.rotation.set(p.bend * 0.5 + c * 0.2, p.look, -p.lean * 0.5);
-    // jambes : genoux fléchis (amortissent la houle), pas de marche
+    // jambes : genoux fléchis vers l'avant (amortissent la houle), pas de marche ; assis : cuisses à l'horizontale
     for (let i = 0; i < 2; i++) {
       const s = i ? 1 : -1, ph = walk != null ? Math.sin(walk + (i ? Math.PI : 0)) : 0;
       const knee = 0.25 + c * 1.3 + (walk != null ? Math.max(0, -ph) * 0.6 : 0);
-      this.th[i].rotation.set(-knee * 0.55 - ph * 0.45 + p.bend * 0.2, 0, -p.lean * 0.3 + s * 0.06);
-      this.kn[i].rotation.set(knee, 0, 0);
-      this.ft[i].rotation.set(-knee * 0.45 + ph * 0.2, 0, 0);
+      const thS = knee * 0.55 + ph * 0.45 + p.bend * 0.2, knS = -knee;
+      const thX = thS * (1 - sit) + (Math.PI / 2 + Math.sin(p.t * 1.1 + i) * 0.03) * sit, knX = knS * (1 - sit) - sk * sit;
+      this.th[i].rotation.set(thX, 0, (-p.lean * 0.3 + s * 0.06) * (1 - sit) + s * 0.1 * sit);
+      this.kn[i].rotation.set(knX, 0, 0);
+      this.ft[i].rotation.set(-(thX + knX) * 0.85, 0, 0);
     }
     this.root.updateMatrixWorld(true);
     this.reach(0, p.handL, -1, walk != null ? Math.sin(walk) * 0.5 : 0.1);

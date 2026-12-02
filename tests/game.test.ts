@@ -104,6 +104,14 @@ describe('règles de course et évitement', () => {
     expect(giveWay(out, inn, 0, g.course)).toEqual({ who: out, why: 'bouee' });
   });
 
+  it('une flotte de monotypes côtiers fait la course entière, sans rester coincée au départ', () => {
+    const g = new Game({ mode: 'solo', demo: true, seed: 7, bots: 7, lvl: 1, course: 'banane', met: 1 });
+    expect(g.cls.id).toBe('cotier');
+    run(g, 2600);
+    expect(g.boats.every(b => b.fin != null)).toBe(true);
+    expect(g.contacts).toBeLessThan(15);
+  }, 120000);
+
   it('une flotte de 12 bateaux se touche beaucoup moins avec les règles', () => {
     const count = (on: boolean) => { RULES.on = on; const g = new Game({ mode: 'solo', demo: true, seed: 2.2, bots: 11, lvl: 1, course: 'triangle', met: 1 }); run(g, 5000); RULES.on = true; return g.contacts; };
     const off = count(false), on = count(true);
@@ -144,7 +152,7 @@ describe('pré-départ, équilibrage, note de manœuvre', () => {
   it('chaque virement est noté, le combo monte et le bilan s\'affiche', () => {
     const g = new Game({ mode: 'solo', seed: 3, bots: 0, course: 'banane', assist: { sheets: true, systems: true, sails: true, helm: true, safe: true } });
     g.command('route');
-    for (let i = 0; i < 900 / STEP && g.me.fin == null; i++) { if (!g.routeAuto) g.command('route'); g.update(STEP, NO_INPUT); }
+    for (let i = 0; i < 1600 / STEP && g.me.fin == null; i++) { if (!g.routeAuto) g.command('route'); g.update(STEP, NO_INPUT); }
     expect(g.maneuvers.length).toBeGreaterThan(2);
     expect(g.maneuvers.every(m => ['A+', 'A', 'B', 'C', 'D'].includes(m.grade))).toBe(true);
     expect(g.maneuvers.some(m => m.kind === 'mark')).toBe(true);

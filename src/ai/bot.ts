@@ -98,7 +98,14 @@ export function aiSteer(b: Boat, c: Course, t: number, wd: number, others: Boat[
       if (b.y < -20) { A.back = true; goBack = true; } else if (A.back && b.y < 40) goBack = true; else A.back = false;
     }
     if (goBack) h = wd + Math.PI + (b.x < 0 ? -1 : 1) * 35 * D;
-    else if (b.leg === 0) h = wd + b.tack * up;
+    else if (b.leg === 0) {
+      // départ donné : au près vers la ligne, sans filer au-delà de ses extrémités
+      let k = b.tack;
+      const hx = (kk: number) => Math.sin(wd + kk * up);
+      if (b.x < c.pin.x + 40 && hx(k) < 0) k = -k;
+      else if (b.x > c.cmte.x - 40 && hx(k) > 0) k = -k;
+      h = wd + k * up;
+    }
     else {
       const tg = aiTarget(b, c), brg = Math.atan2(tg.x - b.x, -(tg.y - b.y)), rel = norm(brg - wd);
       const dT = Math.hypot(tg.x - b.x, tg.y - b.y);

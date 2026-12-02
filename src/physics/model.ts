@@ -87,7 +87,9 @@ export function rightingMoment(cls: BoatClass, cfg: Config, phi: number, disp: n
   const ball = cls.ballastMax * GRAV * (cfg.ballW - cfg.ballL) * cls.ballastY * Math.cos(phi);
   // le foil sous le vent ne redresse que s'il est bien immergé : son effet s'estompe quand le bateau est à plat
   const foil = foilLift * cls.foilLever * Math.cos(phi) * clamp((phi + 3 * DEG) / (15 * DEG), 0, 1);
-  return form + bulb + ball + foil;
+  // équipage au rappel : il passe au vent dès que le bateau gîte
+  const crew = cls.crew ? cls.crew.mass * GRAV * cls.crew.arm * Math.cos(phi) * clamp((phi + 2 * DEG) / (9 * DEG), 0, 1) : 0;
+  return form + bulb + ball + foil + crew;
 }
 
 /** Résistance de carène (N). */
@@ -184,9 +186,9 @@ function candidates(cls: BoatClass): Config[] {
   const out: Config[] = [];
   for (let head = 0; head < cls.heads.length; head++)
     for (let reefs = 0; reefs < cls.reefs.length; reefs++)
-      for (const keelW of [0.4, 1])
-        for (const foilLee of [0, 1])
-          for (const ballW of [0, 1])
+      for (const keelW of cls.keelMax > 0 ? [0.4, 1] : [0])
+        for (const foilLee of cls.foilArea > 0 ? [0, 1] : [0])
+          for (const ballW of cls.ballastMax > 0 ? [0, 1] : [0])
             out.push({ head, reefs, keelW, foilLee, foilWind: 0, ballW, ballL: 0 });
   return out;
 }

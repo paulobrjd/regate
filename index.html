@@ -11,7 +11,7 @@
 <div class="wrap">
 <header>
   <h1>Régate <span>au large</span></h1>
-  <p>Prends la barre d'un IMOCA 60 à foils, décolle à plus de 20 nœuds et coupe la ligne en tête.</p>
+  <p>Prends la barre d'un monotype côtier avec tes trois équipiers, envoie le spi et coupe la ligne en tête.</p>
 </header>
 
 <div class="game" id="game">
@@ -39,13 +39,16 @@
   <div class="ov" id="ovStart">
     <div class="box">
       <h2>Prêt à régater ?</h2>
-      <p class="note">IMOCA 60 à foils · 18,28 m · 8 t · quille pendulaire · en solitaire</p>
+      <p class="note" id="boatNote">Monotype côtier · 10 m · 2,1 t · spi asymétrique · 4 équipiers</p>
       <div class="tabs">
         <button class="tab on" id="tSolo">Contre l'ordi</button>
         <button class="tab" id="tNet">Avec mes potes</button>
       </div>
       <div id="pSolo">
         <div class="row">
+          <label class="field">Bateau
+            <select id="boat"><option value="cotier" selected>Monotype côtier 10 m · 4 équipiers</option><option value="imoca">IMOCA 60 · en solitaire</option></select>
+          </label>
           <label class="field">Plan d'eau
             <select id="venue"></select>
           </label>
@@ -110,6 +113,7 @@
           <p class="next-race" id="netNext" hidden></p>
           <ul class="plist" id="netPlayers"></ul>
           <div class="row">
+            <label class="field">Bateau<select id="nBoat"><option value="cotier">Monotype côtier</option><option value="imoca">IMOCA 60</option></select></label>
             <label class="field">Plan d'eau<select id="nVenue"></select></label>
             <label class="field">Parcours<select id="nCourse"></select></label>
           </div>
@@ -156,7 +160,7 @@
   <div class="st" id="stHeel"><small>Gîte</small><b id="hHeel">0°</b><small id="hKeel">quille —</small><div class="gauge heel"><u id="gHeel"></u></div></div>
   <div class="st" id="stSail"><small>Voilure</small><b class="txt" id="hSail">—</b><small id="hSailTip">&nbsp;</small></div>
   <div class="st" data-need="systems"><small>Foils · ballasts</small><b class="txt" id="hSys">—</b><small id="hSys2">&nbsp;</small></div>
-  <div class="st" id="stEn" data-need="sails"><small>Énergie du skipper</small><b id="hEn">100 %</b><div class="gauge"><u id="gEn"></u></div></div>
+  <div class="st" id="stEn" data-need="sails"><small id="hEnL">Énergie du skipper</small><b id="hEn">100 %</b><div class="gauge"><u id="gEn"></u></div></div>
   <div class="st" data-need="adv"><small>Pilote (A)</small><b class="txt" id="hPilot">débrayé</b><small id="hPilot2">&nbsp;</small></div>
   <div class="st"><small>Chrono</small><b id="hTime">-1:00</b><small id="hScale">temps réel</small></div>
   <div class="st"><small>Objectif</small><b class="txt" id="hNext">Ligne de départ</b><small id="hNext2">&nbsp;</small></div>
@@ -199,16 +203,16 @@
       <li><b>Boussole (en bas à droite) :</b> clique dessus pour choisir ta direction. La zone rouge, face au vent, est interdite ; la courbe verte montre où le bateau va vite. Le point orange, c'est la bouée.</li>
       <li><b>Clavier :</b> ← → pour tourner, Espace pour virer de bord. En vue carte (C), clique sur l'eau pour y aller.</li>
       <li><b>Vues (C) :</b> poursuite, cockpit, TV (plans automatiques comme à la télé) et carte. À l'arrivée, <b>Revoir la course</b> lance le replay ; GPX exporte ta trace.</li>
-      <li><b>Vitesse :</b> au-delà de 15 nœuds le foil soulève le bateau (« EN VOL ») : c'est au travers, vent de côté, qu'on va le plus vite.</li>
+      <li><b>Vitesse :</b> en monotype côtier, c'est sous spi, vent de trois quarts arrière, que le bateau part au planing ; en IMOCA, le foil le soulève au-delà de 15 nœuds (« EN VOL »).</li>
       <li><b>Vue (C) :</b> poursuite, cockpit ou carte. <b>T</b> accélère le temps sur les longs bords. <b>Échap</b> : pause.</li>
     </ul>
     <details>
       <summary>Pour aller plus loin (assistance Équipier ou Skipper)</summary>
       <ul>
         <li><b>Écoutes (↑ ↓, Maj + ↑ ↓) :</b> amène les curseurs blancs dans les zones vertes ; chariot avec W / X.</li>
-        <li><b>Voile d'avant (1 à 5) :</b> J1 au près dans le petit temps, J2 puis J3 quand le vent monte, Code 0 au travers, gennaker au portant.</li>
+        <li><b>Voile d'avant (1, 2, 3…) :</b> monotype côtier : foc médium, foc de brise quand ça forcit, spi asymétrique au portant. IMOCA : J1, J2, J3, Code 0, gennaker.</li>
         <li><b>Ris (P / O) :</b> réduis la grand-voile quand ça gîte trop.</li>
-        <li><b>Quille (K), foils (F), ballast (B) :</b> au vent après chaque virement.</li>
+        <li><b>IMOCA seulement — quille (K), foils (F), ballast (B) :</b> au vent après chaque virement.</li>
         <li><b>Pilote (A) :</b> tient le cap ; ← → décalent la consigne ; Espace : virement au pilote.</li>
       </ul>
     </details>

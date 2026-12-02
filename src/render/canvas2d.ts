@@ -43,6 +43,7 @@ export class Canvas2D {
   /** Bateau en mètres (repère monde déjà appliqué). k : facteur d'agrandissement si zoom faible. */
   private drawBoat(b: Boat, k: number, isMe: boolean): void {
     const ctx = this.ctx, z = this.zoom;
+    const s0 = b.cls.loa / 18.28; k *= s0; // dessin à l'échelle de l'IMOCA, réduit pour les petits bateaux
     ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.h); ctx.scale(k, k);
     const hull = () => { ctx.beginPath(); ctx.moveTo(-1, -9.1); ctx.quadraticCurveTo(-2.9, -6, -2.8, 0); ctx.lineTo(-2.5, 9.1); ctx.lineTo(2.5, 9.1); ctx.lineTo(2.8, 0); ctx.quadraticCurveTo(2.9, -6, 1, -9.1); ctx.closePath(); };
     ctx.save(); ctx.translate(1, 1.6); hull(); ctx.fillStyle = 'rgba(0,20,40,.3)'; ctx.fill(); ctx.restore();
@@ -64,9 +65,9 @@ export class Canvas2D {
     ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill(); ctx.strokeStyle = '#5f7f93'; ctx.lineWidth = 0.15; ctx.stroke();
     ctx.strokeStyle = '#1b2328'; ctx.lineWidth = 0.35; ctx.beginPath(); ctx.moveTo(0, mz); ctx.lineTo(bx, by); ctx.stroke();
     if (b.headPow > 0.05) {
-      const s = b.cls.heads[b.head], hA = headAngle(s, b.headSheet) * D, gen = s.id === 'A3' || s.id === 'C0';
-      const tz = gen ? -11.4 : -9, len = (gen ? (s.id === 'A3' ? 13 : 10) : 7) * b.headPow;
-      const cx = lee * Math.sin(hA) * len, cy = tz + Math.cos(hA) * len, bel = s.id === 'A3' ? 4 : 1.2;
+      const s = b.cls.heads[b.head], hA = headAngle(s, b.headSheet) * D, asym = s.id === 'A3' || s.id === 'SPI', gen = asym || s.id === 'C0';
+      const tz = gen ? -11.4 : -9, len = (gen ? (asym ? 13 : 10) : 7) * b.headPow;
+      const cx = lee * Math.sin(hA) * len, cy = tz + Math.cos(hA) * len, bel = asym ? 4 : 1.2;
       ctx.beginPath(); ctx.moveTo(0, tz); ctx.quadraticCurveTo(cx / 2 + lee * Math.cos(hA) * bel, (tz + cy) / 2 - Math.sin(hA) * bel, cx, cy); ctx.lineTo(0, tz);
       ctx.fillStyle = s.color ? s.color : 'rgba(255,255,255,.9)'; ctx.globalAlpha = 0.92; ctx.fill(); ctx.globalAlpha = 1;
       ctx.strokeStyle = 'rgba(10,40,60,.5)'; ctx.lineWidth = 0.12; ctx.stroke();

@@ -1,5 +1,6 @@
 // Point d'entrée : menus, entrées clavier/tactile, boucle à pas fixe (60 Hz) + rendu interpolé, accélération du temps.
 import './style.css';
+import { classById } from './physics/classes';
 import { fmt, ord } from './util/math';
 import { Game, PRE, STEP, TIME_SCALES, snapOf, type Command } from './game/game';
 import { VENUES, activateVenue } from './game/venue';
@@ -23,6 +24,8 @@ const K: Record<Hold, boolean> = { left: false, right: false, mainIn: false, mai
 const c2d = new Canvas2D($<HTMLCanvasElement>('c'));
 let R3: Scene3D | null = null;
 let paused = false;
+/** Records : par bateau (les anciens records sans préfixe sont ceux de l'IMOCA). */
+const recKey = (boat: string, k: string) => (boat === 'imoca' ? '' : boat + ':') + k;
 const bests: Record<string, number> = (() => { try { return JSON.parse(localStorage.getItem('regate-bests') || '{}'); } catch { return {}; } })();
 
 function fit(): void { c2d.fit(); if (R3) R3.resize(c2d.VW, c2d.VH); }
@@ -40,16 +43,18 @@ sel('assist').innerHTML = Object.entries(ASSISTS).map(([k, v]) => `<option value
 const prefs = (() => { try { return JSON.parse(localStorage.getItem('regate-prefs') || '{}'); } catch { return {}; } })();
 if (prefs.venue) sel('venue').value = prefs.venue;
 fillCourses();
-for (const k of ['course', 'met', 'nBots', 'lvl', 'assist', 'pace', 'sky', 'sea', 'pre', 'balance']) if (prefs[k] != null) sel(k).value = prefs[k];
+for (const k of ['boat', 'course', 'met', 'nBots', 'lvl', 'assist', 'pace', 'sky', 'sea', 'pre', 'balance']) if (prefs[k] != null) sel(k).value = prefs[k];
 $<HTMLInputElement>('noColl').checked = !!prefs.noColl;
 $<HTMLInputElement>('events').checked = prefs.events !== false;
 if (!prefs.assist) sel('assist').value = 'debutant';
 if (!prefs.course) sel('course').value = 'sprint';
 const descCourse = () => {
-  const { venue, courses } = activateVenue(sel('venue').value), c = courses.find(x => x.id === sel('course').value) ?? courses[0], key = venue.id + ':' + c.id;
+  const { venue, courses } = activateVenue(sel('venue').value), c = courses.find(x => x.id === sel('course').value) ?? courses[0], key = recKey(sel('boat').value, venue.id + ':' + c.id);
   $('courseDesc').textContent = venue.desc + ' ' + c.desc + (bests[key] ? ' Ton record : ' + fmt(bests[key]) + '.' : '');
 };
 sel('course').addEventListener('change', descCourse);
+sel('boat').addEventListener('change', () => { $('boatNote').textContent = classById(sel('boat').value).desc; descCourse(); });
+$('boatNote').textContent = classById(sel('boat').value).desc;
 sel('venue').addEventListener('change', () => { fillCourses(); descCourse(); });
 descCourse();
 
@@ -58,8 +63,9 @@ function start(g: Game): void {
   app.g = g; g.onSfx = sfx; g.onFinish = finishMe;
   // on masque les commandes que l'assistance fait à ta place
   const a = g.assist, cl = document.body.classList;
-  cl.toggle('auto-sheets', a.sheets); cl.toggle('auto-systems', a.systems); cl.toggle('auto-sails', a.sails);
-  cl.toggle('beginner', a.sheets && a.systems && a.sails);
+  cl.toggle('auto-sheets', a.sheets); cl.toggle('auto-systems', a.systems || !g.cls.systems); cl.toggle('auto-sails', a.sails);
+  $('hEnL').textContent = g.cls.crew ? 'Énergie de l\'équipage' : 'Énergie du skipper';
+  cl.toggle('beginner', a.sheets && (a.systems || !g.cls.systems) && a.sails);
   c2d.resetCam(g.me.x, g.me.y - 80); acc = 0; paused = false;
 }
 function demo(): void {
@@ -68,9 +74,9 @@ function demo(): void {
 }
 function startSolo(): void {
   unlockAudio();
-  const p = { events: $<HTMLInputElement>('events').checked, noColl: $<HTMLInputElement>('noColl').checked, sea: sel('sea').value, venue: sel('venue').value, sky: sel('sky').value, course: sel('course').value, met: sel('met').value, nBots: sel('nBots').value, lvl: sel('lvl').value, assist: sel('assist').value, pace: sel('pace').value, pre: sel('pre').value, balance: sel('balance').value };
+  const p = { boat: sel('boat').value, events: $<HTMLInputElement>('events').checked, noColl: $<HTMLInputElement>('noColl').checked, sea: sel('sea').value, venue: sel('venue').value, sky: sel('sky').value, course: sel('course').value, met: sel('met').value, nBots: sel('nBots').value, lvl: sel('lvl').value, assist: sel('assist').value, pace: sel('pace').value, pre: sel('pre').value, balance: sel('balance').value };
   try { localStorage.setItem('regate-prefs', JSON.stringify(p)); } catch { /* */ }
-  start(new Game({ mode: 'solo', bots: +p.nBots, lvl: +p.lvl, met: +p.met, venue: p.venue, sky: p.sky, sea: p.sea, collisions: !p.noColl, events: p.events, course: p.course, assist: ASSISTS[p.assist].a, pace: +p.pace, pre: +p.pre, balance: +p.balance }));
+  start(new Game({ mode: 'solo', boat: p.boat, bots: +p.nBots, lvl: +p.lvl, met: +p.met, venue: p.venue, sky: p.sky, sea: p.sea, collisions: !p.noColl, events: p.events, course: p.course, assist: ASSISTS[p.assist].a, pace: +p.pace, pre: +p.pre, balance: +p.balance }));
   $('ovStart').hidden = true; $('ovEnd').hidden = true; $('resumeBtn').hidden = true;
 }
 function menu(): void {
@@ -90,7 +96,7 @@ function finishMe(): void {
 function showEnd(g: Game): void {
   if (g.mode === 'net') { showNetEnd(g); return; }
   $('rematchBtn').hidden = false;
-  const t = g.me.fin!, st = g.standings(), pos = st.findIndex(e => e.me) + 1, id = g.venue.id + ':' + g.course.id;
+  const t = g.me.fin!, st = g.standings(), pos = st.findIndex(e => e.me) + 1, id = recKey(g.cls.id, g.venue.id + ':' + g.course.id);
   $('endTitle').textContent = pos === 1 && st.length > 1 ? 'Victoire !' : 'Arrivée !';
   $('endTime').textContent = fmt(t);
   let line = (st.length > 1 ? ord(pos) + ' sur ' + st.length + '. ' : '') + g.course.name + '. ';
@@ -109,7 +115,7 @@ function startNet(m: StartMsg): void {
   const clock = () => (net.serverNow() - m.gunAt) * st.pace / 1000;
   const botHost = m.botHost === net.id, nBots = st.bots ?? 0;
   myBotHost = botHost;
-  const g = new Game({ mode: 'net', seed: m.seed, netBots: nBots, takenCols: players.map(p => p.col), venue: st.venue, course: st.course, met: st.met, sky: st.sky, sea: st.sea, collisions: st.collisions !== false, events: st.events !== false, pre: st.pre ?? 60, balance: st.balance ?? 0, pace: st.pace, bots: botHost && !m.late ? nBots : 0, lvl: 1,
+  const g = new Game({ mode: 'net', boat: st.boat ?? 'cotier', seed: m.seed, netBots: nBots, takenCols: players.map(p => p.col), venue: st.venue, course: st.course, met: st.met, sky: st.sky, sea: st.sea, collisions: st.collisions !== false, events: st.events !== false, pre: st.pre ?? 60, balance: st.balance ?? 0, pace: st.pace, bots: botHost && !m.late ? nBots : 0, lvl: 1,
     name: meP?.name, col: meP?.col, assist: assistChoice(), slot: { i, n: players.length }, clock, remoteClock: () => net.serverNow(), startT: clock() });
   for (const p of players) if (p.id !== net.id) g.addRemote(p.id, p.name, p.col);
   lastResults = [];

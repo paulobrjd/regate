@@ -47,6 +47,7 @@ describe('serveur multijoueur', () => {
     a.send({ type: 'start' });
     const [sa, sb, sc] = await Promise.all([a.wait('start'), b.wait('start'), c.wait('start')]);
     expect(sa.seed).toBe(sb.seed); expect(sa.gunAt).toBe(sc.gunAt); expect(sb.settings.course).toBe('sprint-lac');
+    expect(sb.settings.boat).toBe('cotier'); // bateau par défaut : monotype côtier
     // pendant la course, un nouveau venu la rejoint en route
     const d = await client('Dan'); d.send({ type: 'join', code: room.code });
     const late = await d.wait('start'); expect(late.late).toBe(true); expect(late.seed).toBe(sa.seed);
@@ -122,7 +123,7 @@ describe('bots dans un salon', () => {
     const a = await client('Hôte'), b = await client('Pote');
     a.send({ type: 'create', public: false }); const r = await a.wait('room');
     b.send({ type: 'join', code: r.code }); await a.wait('room', m => m.players.length === 2);
-    a.send({ type: 'settings', settings: { bots: 3, pre: 30 } }); await b.wait('room', m => m.settings.bots === 3 && m.settings.pre === 30);
+    a.send({ type: 'settings', settings: { bots: 3, pre: 30, boat: 'imoca' } }); await b.wait('room', m => m.settings.bots === 3 && m.settings.pre === 30 && m.settings.boat === 'imoca');
     a.send({ type: 'start' });
     const sa = await a.wait('start'), sb = await b.wait('start');
     expect(sa.botHost).toBe(sb.botHost); expect(sa.settings.bots).toBe(3);

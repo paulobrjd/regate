@@ -28,7 +28,8 @@ export function updateHud(g: Game | null, renderRank: () => void): void {
   $('gHeel').style.left = clamp(Math.abs(hd) / 45 * 100, 0, 100) + '%';
   $('stHeel').className = 'st ' + (g.demo ? '' : hd > 32 ? 'bad' : hd > 25 ? 'warn' : '');
   const kw = Math.round(cfg.keelW * cls.keelMax);
-  set('hKeel', 'quille ' + (Math.abs(kw) < 2 ? 'au centre' : Math.abs(kw) + '° ' + (kw > 0 ? 'au vent' : 'SOUS LE VENT')));
+  if (!cls.systems) set('hKeel', cls.crew ? 'équipage au rappel' : '');
+  else set('hKeel', 'quille ' + (Math.abs(kw) < 2 ? 'au centre' : Math.abs(kw) + '° ' + (kw > 0 ? 'au vent' : 'SOUS LE VENT')));
   const head = cls.heads[b.head];
   set('hSail', head.id + (b.reefs ? ' · ' + b.reefs + ' ris' : ' · GV haute'));
   const best = bestConfig(g.cal, Math.max(b.twsAvg, b.tws - 3), a);

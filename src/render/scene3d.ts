@@ -1,5 +1,5 @@
 // Rendu 3D (Three.js) à l'échelle réelle (1 unité = 1 m) : mer de Gerstner jusqu'à l'horizon, ciel, îles,
-// bouées, IMOCA (carène, quille pendulaire, foils, safrans, voiles d'avant interchangeables, ris), skipper.
+// bouées, bateaux (monotype côtier et son équipage de quatre, ou IMOCA et son skipper), voiles vivantes, cordages.
 import * as T from 'three';
 import { D, TAU, clamp, norm } from '../util/math';
 import { WV, waveH, SWELL } from '../physics/waves';
@@ -11,7 +11,10 @@ import { headAngle, mainAngle } from '../physics/model';
 T.ColorManagement.enabled = false;
 const f = (v: number) => v.toFixed(5);
 
-import { HZ, HW, deckY, MAST_Z, DECK, WINCHES, TRAV_T, EXT_L, buildImoca, mainTex, headTex } from './imoca';
+import { HZ, HW, deckY, WINCHES, EXT_L, buildImoca, mainTex, headTex } from './imoca';
+import { IMOCA_GEO, type Geo } from './geo';
+import { buildCotier, COTIER_GEO } from './cotier';
+import { Crew } from './crew';
 import { Rope, braidTex } from './rope';
 import { Decor } from './decor';
 import { Skipper } from './skipper';
@@ -24,24 +27,13 @@ function camberLine(u: number, p: number): number {
   return u < p ? (2 * p * u - u * u) / (p * p) : ((1 - 2 * p) + 2 * p * u - u * u) / ((1 - p) * (1 - p));
 }
 
-/**
- * Géométrie des voiles d'avant (m) : recul du point d'amure, hauteur de tête, longueur de bordure, hauteur du
- * point d'écoute, report latéral, creux (fraction de la corde), position du creux, vrillage (rad), flèche de
- * guindant, avancée du guindant, rond/creux de chute, rond de bordure, répartition de la chute.
- */
-interface SailGeo { tz: number; head: number; foot: number; clewH: number; out: number; camber: number; draft: number; twist: number; sag: number; luffFwd: number; leech: number; footRound: number; leechPow: number }
-const SAILS: Record<string, SailGeo> = {
-  J1: { tz: 0.1, head: 24.8, foot: 7.6, clewH: 0.45, out: 1, camber: 0.11, draft: 0.38, twist: 0.2, sag: 0.35, luffFwd: 0, leech: -0.015, footRound: 0.35, leechPow: 1 },
-  J2: { tz: 0.3, head: 22.5, foot: 6.4, clewH: 0.9, out: 1, camber: 0.1, draft: 0.38, twist: 0.2, sag: 0.28, luffFwd: 0, leech: -0.02, footRound: 0.25, leechPow: 1 },
-  J3: { tz: 2.6, head: 17.3, foot: 4.5, clewH: 1.5, out: 1, camber: 0.09, draft: 0.4, twist: 0.18, sag: 0.18, luffFwd: 0, leech: 0, footRound: 0.15, leechPow: 1 },
-  C0: { tz: -2.3, head: 28.3, foot: 10.5, clewH: 1.1, out: 1, camber: 0.07, draft: 0.33, twist: 0.32, sag: 0.08, luffFwd: 0, leech: 0.03, footRound: 0.3, leechPow: 0.9 },
-  A3: { tz: -2.3, head: 28.3, foot: 13, clewH: 2.3, out: 1.15, camber: 0.2, draft: 0.46, twist: 0.38, sag: 1.6, luffFwd: 1.8, leech: 0.12, footRound: 1.1, leechPow: 0.75 },
-};
 
 interface Rec {
   yaw: T.Group; roll: T.Group; boomG: T.Group; mast: T.Mesh; keelG: T.Group; foilP: T.Group; foilS: T.Group; ruds: T.Group[];
   mg: T.BufferGeometry; hg: T.BufferGeometry; hmesh: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>;
-  skipper: Skipper; navG: T.Group; tillerExt: T.Group; handles: T.Group[]; pedCrank: T.Group;
+  skipper: Skipper | null; navG: T.Group;
+  /** Géométrie du bateau ; équipage (monotype côtier) et bout-dehors. */
+  geo: Geo; crew: Crew | null; sprit: T.Group | null; cls: string; tillerExt: T.Group; handles: T.Group[]; pedCrank: T.Group;
   car: T.Mesh; tiller: T.Group; winches: { g: T.Group; i: number; sx: number }[];
   /** Cordages en 3D (bateau du joueur). */
   tubes?: { lee: Rope; wind: Rope; main: Rope; light: T.PointLight; lastHead: number; lastMain: number; lastLee: number };
@@ -427,36 +419,38 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
 
   private mkBoat(b: Boat, num: string): Rec {
     const yaw = new T.Group(), roll = new T.Group(); yaw.add(roll);
-    const parts = buildImoca(roll, b.col, b.name, num);
+    const cot = b.cls.id === 'cotier', geo = cot ? COTIER_GEO : IMOCA_GEO;
+    const parts = cot ? buildCotier(roll, b.col, b.name, num) : buildImoca(roll, b.col, b.name, num);
     const mg = this.grid(), main = new T.Mesh(mg, new T.MeshStandardMaterial({ map: mainTex(num, b.col, b.name), side: T.DoubleSide, roughness: 0.55, metalness: 0.05 }));
     main.castShadow = true; parts.boomG.add(main);
-    const hg = this.grid(), hmesh = new T.Mesh(hg, new T.MeshStandardMaterial({ map: this.headMap('J1', b.col), side: T.DoubleSide, roughness: 0.6, transparent: true, opacity: 0.97 }));
+    const hg = this.grid(), hmesh = new T.Mesh(hg, new T.MeshStandardMaterial({ map: this.headMap(b.cls.heads[0].id, b.col), side: T.DoubleSide, roughness: 0.6, transparent: true, opacity: 0.97 }));
     hmesh.castShadow = true; roll.add(hmesh);
     // feux de navigation (la nuit) : tricolore en tête de mât, rouge à bâbord, vert à tribord, blanc arrière
     const navG = new T.Group(); navG.visible = false; roll.add(navG);
-    { const top = DECK + 29.2;
-      const tri = [['#ff3b30', -0.15, top, MAST_Z - 0.1], ['#33ff77', 0.15, top, MAST_Z - 0.1], ['#ffffff', 0, top + 0.05, MAST_Z + 0.2]] as const;
+    { const G = geo, top = G.DECK + G.mastTop + 0.2;
+      const tri = [['#ff3b30', -0.15, top, G.MAST_Z - 0.1], ['#33ff77', 0.15, top, G.MAST_Z - 0.1], ['#ffffff', 0, top + 0.05, G.MAST_Z + 0.2]] as const;
       for (const [c, x, y, z] of tri) { const sp = this.glowSprite(c, 0.022); sp.position.set(x, y, z); navG.add(sp); }
-      for (const [c, sx] of [['#ff3b30', -1], ['#33ff77', 1]] as const) { const sp = this.glowSprite(c, 0.03); sp.position.set(sx * HW(0.04) * 0.9, deckY(0.04, 0.9) + 0.7, HZ(0.04)); navG.add(sp); }
-      const st = this.glowSprite('#ffffff', 0.028); st.position.set(0, deckY(0.99, 0) + 0.7, HZ(0.995)); navG.add(st); }
-    // skipper articulé
-    const skipper = new Skipper(b.col); roll.add(skipper.root);
-    const lb = this.label(b.name, 'rgba(4,30,50,.6)'); lb.position.y = 33; yaw.add(lb);
+      for (const [c, sx] of [['#ff3b30', -1], ['#33ff77', 1]] as const) { const sp = this.glowSprite(c, 0.03); sp.position.set(sx * G.HW(0.04) * 0.9, G.deckY(0.04, 0.9) + 0.7, G.HZ(0.04)); navG.add(sp); }
+      const st = this.glowSprite('#ffffff', 0.028); st.position.set(0, G.deckY(0.99, 0) + 0.7, G.HZ(0.995)); navG.add(st); }
+    // skipper articulé (IMOCA) ou équipage de quatre (monotype côtier)
+    const skipper = cot ? null : new Skipper(b.col); if (skipper) roll.add(skipper.root);
+    const crew = cot ? new Crew(roll, b.col) : null;
+    const lb = this.label(b.name, 'rgba(4,30,50,.6)'); lb.position.y = geo.DECK + geo.mastTop + 3.5; yaw.add(lb);
     this.scene.add(yaw);
     // cordages : écoutes, grand-écoute, tours sur les winchs (mis à jour à chaque image)
     const RN = 400, ropePos = new Float32Array(RN * 6), ropeCol = new Float32Array(RN * 6);
     const rg = new T.BufferGeometry(); rg.setAttribute('position', new T.BufferAttribute(ropePos, 3)); rg.setAttribute('color', new T.BufferAttribute(ropeCol, 3));
     const ropes = new T.LineSegments(rg, new T.LineBasicMaterial({ vertexColors: true })); ropes.frustumCulled = false; roll.add(ropes);
-    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
+    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
       car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -1.55, t: 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
   }
 
   /** Grand-voile : guindant le long du mât, bordure sur la bôme, rond de chute et tête carrée. */
-  private setMain(g: T.BufferGeometry, side: number, h: number, camber: number, luff: number, tm: number, aws: number): void {
+  private setMain(g: T.BufferGeometry, G: Geo, side: number, h: number, camber: number, luff: number, tm: number, aws: number): void {
     const p = (g.attributes.position as T.BufferAttribute).array as Float32Array; let k = 0;
     const flut = 0.02 + Math.min(0.05, aws * 0.0015) + luff * 0.32, speed = 14 + aws * 0.4 + luff * 10;
     for (let j = 0; j <= NV; j++) {
-      const v = j / NV, ch = 7.0 * (1 - v) + 2.9 * v + 1.1 * Math.sin(Math.PI * Math.pow(v, 0.8)) * (1 - v * 0.3);
+      const v = j / NV, ch = G.mainFoot * (1 - v) + G.mainTop * v + G.mainFoot * 0.16 * Math.sin(Math.PI * Math.pow(v, 0.8)) * (1 - v * 0.3);
       const twist = 0.22 * v * v;
       const batten = 0.35 + 0.65 * Math.abs(Math.sin(Math.PI * v * 9)); // les lattes raidissent la toile
       for (let i = 0; i <= NU; i++) {
@@ -476,9 +470,9 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
    * guindant (étai qui « tombe » sous le vent), rond de bordure et chute creuse ou ronde. Chaque voile a sa forme.
    */
   private setHead(r: Rec, b: Boat, side: number, delta: number, pow: number, luff: number, tm: number): void {
-    const s = b.cls.heads[b.head], id = s.id, G = SAILS[id] ?? SAILS.J1;
+    const s = b.cls.heads[b.head], id = s.id, g0 = r.geo, G = g0.sails[id] ?? Object.values(g0.sails)[0];
     const { A, B, C, P, Q, R } = this;
-    A.set(0, deckY(0, 0) + 0.25, HZ(0) + G.tz); B.set(0, DECK + G.head, MAST_Z - 0.5);
+    A.set(0, g0.deckY(0, 0) + 0.25, g0.HZ(0) + G.tz); B.set(0, g0.DECK + G.head, g0.MAST_Z - g0.headFwd);
     // point d'écoute : s'éloigne sous le vent avec l'angle d'écoute ; affalée (pow→0) : roulée sur l'étai
     const dRad = delta * D, len = G.foot * (0.12 + 0.88 * pow);
     C.set(side * Math.sin(dRad) * len * G.out, A.y + G.clewH, A.z + Math.cos(dRad) * len);
@@ -547,11 +541,12 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
   private placeBoat(r: Rec, b: Boat, dt: number, isMe: boolean, pov: boolean): void {
     const X = b.x, Z = b.y, tm = this.rt, tack = b.twa >= 0 ? 1 : -1, aa = Math.abs(b.awa) / D;
     const fx = Math.sin(b.h), fz = -Math.cos(b.h);
-    const y = this.wh(X, Z) * 0.8, pf = this.wh(X + fx * 8, Z + fz * 8), pb = this.wh(X - fx * 8, Z - fz * 8), pl = this.wh(X + fz * 2.5, Z - fx * 2.5) - this.wh(X - fz * 2.5, Z + fx * 2.5);
+    const G = r.geo, hl = G.L * 0.44, hb = b.cls.beam * 0.45;
+    const y = this.wh(X, Z) * 0.8, pf = this.wh(X + fx * hl, Z + fz * hl), pb = this.wh(X - fx * hl, Z - fz * hl), pl = this.wh(X + fz * hb, Z - fx * hb) - this.wh(X - fz * hb, Z + fx * hb);
     const lift = Math.min(0.9, b.foilLift / 9.81 / 8000 * 1.6); // le foil soulage la coque
     r.heel += (b.heel - r.heel) * Math.min(1, dt * 4);
     r.yaw.position.set(X, y + lift - (b.knock > 0 ? 0.4 : 0), Z); r.yaw.rotation.y = -b.h;
-    r.roll.rotation.set(Math.atan2(pf - pb, 16) * 0.9 - lift * 0.02, 0, -tack * r.heel + Math.atan2(pl, 5) * 0.3, 'YXZ');
+    r.roll.rotation.set(Math.atan2(pf - pb, 2 * hl) * 0.9 - lift * 0.02, 0, -tack * r.heel + Math.atan2(pl, 2 * hb) * 0.3, 'YXZ');
     if (r.sideS == null) r.sideS = -tack;
     // côté de la bôme : sous le vent (le vent vient de bâbord quand tack > 0 → bôme à tribord, +x)
     const gy = aa > 100, rate = dt * (gy ? 5 : 1.4); r.sideS += clamp(tack - r.sideS, -rate, rate);
@@ -570,14 +565,14 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     if (isMe && Math.abs(prevV) > 1.2 && Math.sign(prevV) !== Math.sign(sl.boomV) && Math.abs(sl.boom) > 0.6) this.onBoom(true); // la bôme arrive en butée
     r.boomG.rotation.y = sl.boom;
     if (Math.abs(sl.boom) > 0.02) sl.side = Math.sign(sl.boom);
-    r.mast.rotation.y = r.boomG.rotation.y * 0.45; // mât-aile pivotant
-    const reefH = [27, 23.5, 20, 16.5][b.reefs];
+    if (G.wingMast) r.mast.rotation.y = r.boomG.rotation.y * 0.45; // mât-aile pivotant
+    const reefH = G.reefH[Math.min(b.reefs, G.reefH.length - 1)];
     const camber = (0.6 + 0.5 * clamp(1 - Math.abs(b.mainSheet - b.ideal.mainSheet) * 3, 0, 1)) * (1 - 0.9 * sl.luffM) * sl.breath;
     // bateaux lointains : voiles, cordages et skipper recalculés une image sur trois (fluidité à 15 bateaux)
     const camD = isMe ? 0 : Math.hypot(this.cam.position.x - X, this.cam.position.z - Z);
     r.lod = ((r.lod ?? 0) + 1) % 3;
     const heavy = camD < 300 || r.lod === 0;
-    if (heavy) this.setMain(r.mg, sl.side * clamp(Math.abs(sl.boom) * 6, 0.15, 1), reefH * (0.6 + 0.4 * b.mainPow), camber, sl.luffM, tm + X, b.aws);
+    if (heavy) this.setMain(r.mg, G, sl.side * clamp(Math.abs(sl.boom) * 6, 0.15, 1), reefH * (0.6 + 0.4 * b.mainPow), camber, sl.luffM, tm + X, b.aws);
     const head = b.cls.heads[b.head], hd = headAngle(head, b.headSheet);
     const hT = b.knock > 0 || aa < head.awaMin ? 1 : Math.max(clamp((hd + 4 - aa) / 10, 0, 1), 1 - b.headPow);
     sl.luffH += (hT - sl.luffH) * Math.min(1, dt * 3);
@@ -588,10 +583,17 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     r.foilS.position.x = 1.2 - (1 - b.foilS) * 2.4;
     for (const rd of r.ruds) rd.rotation.y = b.rud * 0.8;
     // chariot de grand-écoute et barres franches
-    r.car.position.x = clamp(b.trav, -1, 1) * ss * HW(TRAV_T) * 0.6;
+    r.car.position.x = clamp(b.trav, -1, 1) * ss * G.HW(G.TRAV_T) * 0.6;
     r.tiller.rotation.y = b.rud * 0.8;
-    r.skipper.root.visible = !(isMe && pov) && camD < 700;
-    if (r.skipper.root.visible && (camD < 150 || heavy)) this.animSkipper(r, b, camD < 150 ? dt : dt * 3, tack);
+    if (r.skipper) {
+      r.skipper.root.visible = !(isMe && pov) && camD < 700;
+      if (r.skipper.root.visible && (camD < 150 || heavy)) this.animSkipper(r, b, camD < 150 ? dt : dt * 3, tack);
+    }
+    if (r.crew) {
+      r.crew.visible = camD < 600;
+      if (r.crew.visible && (camD < 150 || heavy)) r.crew.update(b, r, r.heel, r.roll.rotation.x, camD < 150 ? dt : dt * 3, tm);
+      r.crew.men[0].sk.root.visible = r.crew.visible && !(isMe && pov); // en vue cockpit, on est le barreur
+    }
     if (heavy) this.updateRopes(r, b, ss, tm, isMe);
     r.lb.visible = !isMe; r.used = true;
     if (isMe && r.hmesh.visible) this.setTells(r, b, ss, tm);
@@ -600,7 +602,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     if (b.knock <= 0 && b.v > 4.5 && drops.length < 850) {
       let n = (b.v - 4.5) * dt * 70 * (1 + Math.max(0, (pb - pf)) * 4) * (isMe ? 1.5 : 1);
       while (n > 0 && (n >= 1 || Math.random() < n)) {
-        n--; const sd = Math.random() < 0.5 ? -1 : 1, bx = X + fx * 8.5, bz = Z + fz * 8.5;
+        n--; const sd = Math.random() < 0.5 ? -1 : 1, bx = X + fx * G.L * 0.46, bz = Z + fz * G.L * 0.46;
         drops.push({ x: bx + fz * sd * 1.2, y: y + 0.4, z: bz - fx * sd * 1.2, vx: fx * b.v * 0.3 + fz * sd * (2 + Math.random() * 4), vy: 2 + Math.random() * (2 + b.v * 0.35), vz: fz * b.v * 0.3 - fx * sd * (2 + Math.random() * 4), a: 0 });
       }
     }
@@ -618,7 +620,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
    * pendant un changement de voile il mouline à la colonne. Il compense la gîte et regarde autour de lui.
    */
   private animSkipper(r: Rec, b: Boat, dt: number, tack: number): void {
-    const k = r.sk, S = r.skipper, tm = this.rt;
+    const k = r.sk, S = r.skipper!, tm = this.rt;
     // réglages en cours ?
     if (k.lastHead >= 0) {
       // seuls les réglages francs comptent (l'assistance fait de petites retouches en permanence)
@@ -702,7 +704,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     };
     const lee = new Rope(170, 0.016, this.ropeMats.lee), wind = new Rope(150, 0.014, this.ropeMats.wind), main = new Rope(110, 0.014, this.ropeMats.main);
     r.roll.add(lee.mesh, wind.mesh, main.mesh);
-    const light = new T.PointLight('#dff0ff', 2.2, 6, 1.5); light.position.set(0, deckY(0.76, 0) + 1.25, HZ(0.76)); r.roll.add(light);
+    const light = new T.PointLight('#dff0ff', 2.2, 6, 1.5); light.position.set(0, deckY(0.76, 0) + 1.25, HZ(0.76)); light.visible = !r.crew; r.roll.add(light);
     return { lee, wind, main, light, lastHead: -1, lastMain: -1, lastLee: 0 };
   }
 
@@ -711,8 +713,9 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
    * Une seule polyligne par cordage : point d'écoute → poulie de renvoi → tours sur le winch → mou lové dans le cockpit.
    */
   private updateRopes(r: Rec, b: Boat, ss: number, tm: number, detailed: boolean): void {
-    const lee = ss >= 0 ? 1 : -1, wp = WINCHES[0], aws = b.aws;
-    const winch = (sx: number) => { const t = wp.t, x = sx * wp.x; return [x, deckY(t, x / HW(t)), HZ(t)]; };
+    const G = r.geo, sc = G.L / 18.28, lee = ss >= 0 ? 1 : -1, wp = G.WINCHES[0], aws = b.aws, crew = r.crew;
+    const winch = (sx: number) => { const t = wp.t, x = sx * wp.x; return [x, G.deckY(t, x / G.HW(t)), G.HZ(t)]; };
+    const wy = wp.r > 0.12 ? 0.1 : 0.06, wh = wp.r > 0.12 ? 0.16 : 0.1;
     const curve = (out: number[][], a: number[], c: number[], sag: number, k: number, flut = 0, floorY = -9) => {
       for (let i = 1; i <= k; i++) {
         const u = i / k, w = 4 * u * (1 - u);
@@ -724,43 +727,60 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     };
     const wrap = (out: number[][], c: number[], rad: number, turns: number, dir: number) => {
       const steps = Math.round(turns * 16), a0 = dir > 0 ? Math.PI : 0;
-      for (let i = 0; i <= steps; i++) { const a = a0 + dir * i / 16 * Math.PI * 2; out.push([c[0] + Math.cos(a) * rad, c[1] + 0.1 + i / steps * 0.16, c[2] + Math.sin(a) * rad]); }
+      for (let i = 0; i <= steps; i++) { const a = a0 + dir * i / 16 * Math.PI * 2; out.push([c[0] + Math.cos(a) * rad, c[1] + wy + i / steps * wh, c[2] + Math.sin(a) * rad]); }
     };
     const coil = (out: number[][], c: number[], turns: number) => {
       const steps = Math.round(turns * 14);
-      for (let i = 0; i <= steps; i++) { const a = i / 14 * Math.PI * 2, rr = 0.24 - 0.12 * i / steps; out.push([c[0] + Math.cos(a) * rr, c[1] + 0.02 + i * 0.002, c[2] + Math.sin(a) * rr]); }
+      for (let i = 0; i <= steps; i++) { const a = i / 14 * Math.PI * 2, rr = (0.24 - 0.12 * i / steps) * Math.max(0.6, sc); out.push([c[0] + Math.cos(a) * rr, c[1] + 0.02 + i * 0.002, c[2] + Math.sin(a) * rr]); }
     };
+    const v3 = (p: T.Vector3) => [p.x, p.y, p.z];
     const jibLee: number[][] = [], jibWind: number[][] = [];
     if (b.headPow > 0.05) {
-      const id = b.cls.heads[b.head].id, big = id === 'C0' || id === 'A3', lt = big ? 0.72 : 0.5;
-      const lead = (sx: number) => [sx * HW(lt) * (big ? 0.96 : 0.8), deckY(lt, big ? 0.96 : 0.8) + 0.1, HZ(lt)];
+      const id = b.cls.heads[b.head].id, big = G.big.includes(id), ld = big ? G.leadBig : G.lead;
+      const lead = (sx: number) => [sx * G.HW(ld.t) * ld.k, G.deckY(ld.t, ld.k) + 0.1, G.HZ(ld.t)];
       const clew = [r.clew.x, r.clew.y, r.clew.z];
       // écoute bordée : légère vibration sous la tension
       const vib = Math.min(0.02, aws * 0.0008);
-      const Ll = lead(lee), Wl = winch(lee);
-      jibLee.push(clew); curve(jibLee, clew, Ll, 0.04, 12, vib);
-      curve(jibLee, Ll, [Wl[0] - lee * wp.r, Wl[1] + 0.1, Wl[2]], 0.02, 8);
-      wrap(jibLee, Wl, wp.r + 0.018, 3, lee);
-      const tailFloor = deckY(0.85, 0.35), cp = [lee * 0.75, tailFloor, HZ(0.87)];
-      curve(jibLee, jibLee[jibLee.length - 1], cp, 0.1, 8, 0, tailFloor + 0.02);
-      coil(jibLee, cp, 2.5);
+      const Ll = lead(lee);
+      jibLee.push(clew); curve(jibLee, clew, Ll, 0.04 * sc, 12, vib);
+      if (crew && big) {
+        // écoute de spi : de la poulie arrière directement dans les mains du régleur
+        curve(jibLee, Ll, v3(crew.sheetTail), 0.05, 10);
+      } else {
+        const Wl = winch(lee);
+        curve(jibLee, Ll, [Wl[0] - lee * wp.r, Wl[1] + wy, Wl[2]], 0.02, 8);
+        wrap(jibLee, Wl, wp.r + 0.018, 3, lee);
+        if (crew) curve(jibLee, jibLee[jibLee.length - 1], v3(crew.sheetTail), 0.12, 10, 0, G.deckY(0.75, 0) + 0.02);
+        else {
+          const tailFloor = G.deckY(0.85, 0.35), cp = [lee * 0.75, tailFloor, G.HZ(0.87)];
+          curve(jibLee, jibLee[jibLee.length - 1], cp, 0.1, 8, 0, tailFloor + 0.02);
+          coil(jibLee, cp, 2.5);
+        }
+      }
       // écoute au vent : molle, elle faseye dans le vent apparent
-      const flap = 0.08 + Math.min(0.35, aws * 0.012);
-      const Lw = lead(-lee), Ww = winch(-lee);
-      jibWind.push(clew); curve(jibWind, clew, Lw, 1.4, 22, flap, deckY(0.3, 0) - 0.35);
-      curve(jibWind, Lw, [Ww[0] + lee * wp.r, Ww[1] + 0.1, Ww[2]], 0.18, 8, flap * 0.3);
-      wrap(jibWind, Ww, wp.r + 0.016, 1, -lee);
-      const cw = [-lee * 0.8, deckY(0.87, 0.4), HZ(0.9)];
-      curve(jibWind, jibWind[jibWind.length - 1], cw, 0.1, 6, 0, cw[1] + 0.02); coil(jibWind, cw, 1.5);
+      const flap = (0.08 + Math.min(0.35, aws * 0.012)) * Math.max(0.5, sc);
+      const Lw = lead(-lee);
+      jibWind.push(clew); curve(jibWind, clew, Lw, 1.4 * sc, 22, flap, G.deckY(0.3, 0) - 0.35 * sc);
+      if (crew && big) {
+        const cw = [-lee * G.HW(0.75) * 0.5, G.deckY(0.75, 0.5), G.HZ(0.77)];
+        curve(jibWind, Lw, cw, 0.15, 8, flap * 0.3, cw[1] + 0.02); coil(jibWind, cw, 1.5);
+      } else {
+        const Ww = winch(-lee);
+        curve(jibWind, Lw, [Ww[0] + lee * wp.r, Ww[1] + wy, Ww[2]], 0.18 * sc, 8, flap * 0.3);
+        wrap(jibWind, Ww, wp.r + 0.016, 1, -lee);
+        const cw = crew ? [-lee * G.HW(0.72) * 0.45, G.deckY(0.72, 0.45), G.HZ(0.73)] : [-lee * 0.8, G.deckY(0.87, 0.4), G.HZ(0.9)];
+        curve(jibWind, jibWind[jibWind.length - 1], cw, 0.1, 6, 0, cw[1] + 0.02); coil(jibWind, cw, 1.5);
+      }
     }
-    // grand-écoute : palan à 4 brins entre le bout de bôme et le chariot, puis vers la colonne
+    // grand-écoute : palan à 4 brins entre la bôme et le chariot, puis vers la colonne (IMOCA) ou la main du régleur
     const main: number[][] = [];
     {
-      const ba = r.boomG.rotation.y, bp = r.boomG.position;
-      const be = [bp.x + Math.sin(ba) * 6.6, bp.y - 0.2, bp.z + Math.cos(ba) * 6.6];
-      const car = r.car.position, cp = [car.x, car.y + 0.06, car.z];
-      for (let i = 0; i < 4; i++) { const o = (i - 1.5) * 0.05, top = [be[0] + o, be[1], be[2]], bot = [cp[0] + o, cp[1], cp[2]]; main.push(i % 2 ? bot : top, i % 2 ? top : bot); }
-      curve(main, main[main.length - 1], [0, deckY(0.8, 0) + 0.95, HZ(0.8)], 0.35, 10);
+      const ba = r.boomG.rotation.y, bp = r.boomG.position, sb = G.sheetOnBoom;
+      const be = [bp.x + Math.sin(ba) * sb, bp.y - 0.2 * sc, bp.z + Math.cos(ba) * sb];
+      const car = r.car.position, cp = [car.x, car.y + 0.06, car.z], o0 = 0.05 * Math.max(0.6, sc);
+      for (let i = 0; i < 4; i++) { const o = (i - 1.5) * o0, top = [be[0] + o, be[1], be[2]], bot = [cp[0] + o, cp[1], cp[2]]; main.push(i % 2 ? bot : top, i % 2 ? top : bot); }
+      if (crew) curve(main, main[main.length - 1], v3(crew.mainTail), 0.15, 10, 0, G.deckY(0.78, 0) + 0.02);
+      else curve(main, main[main.length - 1], [0, G.deckY(0.8, 0) + 0.95, G.HZ(0.8)], 0.35, 10);
     }
     if (detailed) {
       const T2 = r.tubes ?? (r.tubes = this.makeTubes(r));
@@ -802,7 +822,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     let meR: Rec | null = null;
     boats.forEach((b, i) => {
       let r = this.boats3.get(b.id);
-      if (!r || r.name !== b.name) { if (r) this.scene.remove(r.yaw); r = this.mkBoat(b, String(7 + i * 13)); this.boats3.set(b.id, r); }
+      if (!r || r.name !== b.name || r.cls !== b.cls.id) { if (r) this.scene.remove(r.yaw); r = this.mkBoat(b, String(7 + i * 13)); this.boats3.set(b.id, r); }
       this.placeBoat(r, b, dt, b === me, pov);
       if (b === me) meR = r;
     });
@@ -841,7 +861,8 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     if (pov && mr) {
       // vue cockpit : à la barre, derrière la casquette
       mr.yaw.updateMatrixWorld(true);
-      this.hw.set(-(me.twa >= 0 ? 1 : -1) * 1.5, deckY(0.96, 0.6) + 1.7, HZ(0.96)); mr.roll.localToWorld(this.hw); // debout à la barre, côté au vent
+      if (mr.crew) { mr.crew.men[0].sk.head.getWorldPosition(this.hw); this.hw.y += 0.08; } // dans les yeux du barreur
+      else { this.hw.set(-(me.twa >= 0 ? 1 : -1) * 1.5, deckY(0.96, 0.6) + 1.7, HZ(0.96)); mr.roll.localToWorld(this.hw); } // debout à la barre, côté au vent
       cam.position.copy(this.hw);
       const tack = me.twa >= 0 ? 1 : -1;
       this.eul.set(-0.06 + mr.roll.rotation.x * 0.6 + look.pitch, -me.h + look.yaw, -tack * mr.heel * 0.55, 'YXZ'); cam.quaternion.setFromEuler(this.eul);
@@ -852,10 +873,11 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       if (this.camYaw == null) this.camYaw = me.h;
       this.camYaw = norm(this.camYaw + norm(me.h - this.camYaw) * Math.min(1, dt * 1.6));
       // caméra basse et proche : la mer défile ; elle recule un peu et s'élargit avec la vitesse
-      const cy = this.camYaw + look.yaw + 0.3, dist = 24 + kn * 0.25 - look.pitch * 14, tx = X - Math.sin(cy) * dist, tz = Z + Math.cos(cy) * dist, ty = 6.5 + kn * 0.08 + look.pitch * -18;
+      const k = mr ? 0.45 + 0.55 * mr.geo.L / 18.28 : 1; // caméra plus proche d'un petit bateau
+      const cy = this.camYaw + look.yaw + 0.3, dist = 24 * k + kn * 0.25 - look.pitch * 14, tx = X - Math.sin(cy) * dist, tz = Z + Math.cos(cy) * dist, ty = 6.5 * k + kn * 0.08 + look.pitch * -18;
       if (Math.hypot(cam.position.x - tx, cam.position.z - tz) > 200) cam.position.set(tx, ty, tz);
       cam.position.lerp(this.tmp.set(tx, Math.max(3, ty), tz), Math.min(1, dt * 3));
-      cam.lookAt(X + Math.sin(cy) * 10, 7, Z - Math.cos(cy) * 10);
+      cam.lookAt(X + Math.sin(cy) * 10, 7 * k, Z - Math.cos(cy) * 10);
       this.setFov(58 + clamp((kn - 8) * 0.9, 0, 22), dt);
     }
     // caméra de test (gros plans) : position et cible dans le repère du bateau
@@ -1084,13 +1106,13 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       }
       case 'mast': {
         mr.yaw.updateMatrixWorld(true);
-        cam.position.copy(mr.roll.localToWorld(this.tmp.set(0.6, DECK + 27, MAST_Z + 1.2)));
-        cam.lookAt(mr.roll.localToWorld(look.set(0, 0.5, HZ(0.8)))); this.setFov(62, 1); break;
+        cam.position.copy(mr.roll.localToWorld(this.tmp.set(0.6, mr.geo.DECK + mr.geo.mastTop - 2, mr.geo.MAST_Z + 1.2)));
+        cam.lookAt(mr.roll.localToWorld(look.set(0, 0.5, mr.geo.HZ(0.8)))); this.setFov(62, 1); break;
       }
       default: { // embarquée, derrière le skipper
         mr.yaw.updateMatrixWorld(true);
-        cam.position.copy(mr.roll.localToWorld(this.tmp.set(0.4, deckY(0.99, 0) + 2.6, HZ(1) + 1.4)));
-        cam.lookAt(mr.roll.localToWorld(look.set(0, 5, HZ(0.35)))); this.setFov(68, 1); break;
+        cam.position.copy(mr.roll.localToWorld(this.tmp.set(0.4, mr.geo.deckY(0.99, 0) + 2.6 * mr.geo.L / 18.28 + 0.4, mr.geo.HZ(1) + 1.4 * mr.geo.L / 18.28)));
+        cam.lookAt(mr.roll.localToWorld(look.set(0, 5 * mr.geo.L / 18.28, mr.geo.HZ(0.35)))); this.setFov(68, 1); break;
       }
     }
   }

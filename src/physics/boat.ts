@@ -128,11 +128,13 @@ export function cmdReef(b: Boat, dir: number, env?: StepEnv): boolean {
 }
 /** Quille : en grand au vent, ou au centre si elle y est déjà. */
 export function cmdKeel(b: Boat): void {
+  if (!b.cls.systems) return;
   const wind = b.tack > 0 ? -1 : 1;
   b.keelT = Math.abs(b.keelT - wind) < 0.05 ? 0 : wind;
 }
 /** Foils : sortir sous le vent et rentrer au vent ; s'ils y sont déjà, tout rentrer. */
 export function cmdFoils(b: Boat): void {
+  if (!b.cls.systems) return;
   const port = b.tack > 0;
   const leeT = port ? b.foilST : b.foilPT, windT = port ? b.foilPT : b.foilST;
   const deploy = !(leeT > 0.5 && windT < 0.5);
@@ -140,6 +142,7 @@ export function cmdFoils(b: Boat): void {
 }
 /** Ballast : transférer au vent s'il est sous le vent, sinon remplir / vider le ballast au vent. */
 export function cmdBallast(b: Boat): void {
+  if (!b.cls.systems) return;
   const port = b.tack > 0;
   const w = port ? b.ballP : b.ballS, l = port ? b.ballS : b.ballP, wT = port ? b.ballPT : b.ballST;
   let nw: number, nl: number;
@@ -316,7 +319,7 @@ export function stepBoat(b: Boat, dt: number, inp: BoatInput, env: StepEnv): voi
   const eta = etaAt(env.cal, b.tws, twaDeg) * b.perf * (1 + b.boost) * (b.broach > 0 ? 0.35 : 1);
   const v = b.v, rudDrag = 0.5 * RHO_WATER * v * Math.abs(v) * cls.rudArea * (0.006 + 1.2 * b.rud * b.rud);
   const fx = Math.sin(b.h), fy = -Math.cos(b.h);
-  const slope = (env.wave(b.x + fx * 8, b.y + fy * 8) - env.wave(b.x - fx * 8, b.y - fy * 8)) / 16;
+  const hl2 = cls.loa * 0.44, slope = (env.wave(b.x + fx * hl2, b.y + fy * hl2) - env.wave(b.x - fx * hl2, b.y - fy * hl2)) / (2 * hl2);
   let waveF = -mass * GRAV * slope * 0.5;
   if (twaDeg > 100 && slope < 0 && v > 0.55 * env.waveC) waveF *= 2.2; // surf : le bateau part dans la vague
   const pound = twaDeg < 75 ? mass * GRAV * Math.max(0, slope) * 0.8 * clamp(v / 6, 0, 1.5) : 0;
@@ -333,16 +336,16 @@ export function stepBoat(b: Boat, dt: number, inp: BoatInput, env: StepEnv): voi
   b.y += -Math.cos(cog) * b.v * dt + Math.cos(wd) * slip * dt;
   if (b.wt > 0.1 && b.v > 0.8) {
     b.wt = 0;
-    const sx = -fy * 2.2, sy = fx * 2.2; // vers tribord
-    b.wake.push({ x: b.x - fx * 9 + sx, y: b.y - fy * 9 + sy, t: 0 }, { x: b.x - fx * 9 - sx, y: b.y - fy * 9 - sy, t: 0 });
+    const hb = cls.beam * 0.4, hl = cls.loa * 0.49, sx = -fy * hb, sy = fx * hb; // vers tribord
+    b.wake.push({ x: b.x - fx * hl + sx, y: b.y - fy * hl + sy, t: 0 }, { x: b.x - fx * hl - sx, y: b.y - fy * hl - sy, t: 0 });
   }
 
   // --- échouage, bouées ---
-  if (env.ground(b.x + fx * 8, b.y + fy * 8)) {
+  if (env.ground(b.x + fx * cls.loa * 0.44, b.y + fy * cls.loa * 0.44)) {
     b.x = b.px - fx * 2; b.y = b.py - fy * 2; b.v = 0; b.aground = 15; b.task = null; env.event(b, 'aground'); return;
   }
   for (const o of env.obstacles) {
-    const dx = b.x - o.x, dy = b.y - o.y, dd = Math.hypot(dx, dy), R = o.r + 7;
+    const dx = b.x - o.x, dy = b.y - o.y, dd = Math.hypot(dx, dy), R = o.r + cls.loa * 0.38;
     if (dd < R && dd > 0) {
       b.x = o.x + dx / dd * R; b.y = o.y + dy / dd * R;
       // freine seulement si l'étrave pousse vers l'obstacle

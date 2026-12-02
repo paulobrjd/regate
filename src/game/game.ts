@@ -2,7 +2,7 @@
 import { D, clamp, makeRng, rrange, type Rng } from '../util/math';
 import { WindField, METEO, type Meteo } from '../physics/wind';
 import { waveH, WV, SEAS, setSwell } from '../physics/waves';
-import { IMOCA, type BoatClass } from '../physics/classes';
+import { classById, type BoatClass } from '../physics/classes';
 import { calibration, bestConfig, type Calibration } from '../physics/model';
 import { islandAt } from '../physics/world';
 import { KN } from '../physics/units';
@@ -12,7 +12,7 @@ import {
 } from '../physics/boat';
 import { LEVELS, mkAI, aiSteer, type AI } from '../ai/bot';
 import { giveWay, REASON_TXT, type Reason } from '../ai/rules';
-import { vmgAngles } from '../physics/polar';
+import { vmgAngles, polarSpeed } from '../physics/polar';
 import { norm } from '../util/math';
 import { applyAssist, newMem, ASSISTS, type Assist, type AssistMem } from './assist';
 import { crossesRay, segCross, type Course } from './course';
@@ -62,6 +62,8 @@ export interface GameOpts {
   name?: string;
   col?: string;
   cls?: BoatClass;
+  /** Classe de bateau par identifiant ('cotier', 'imoca'). */
+  boat?: string;
   startT?: number;
   /** Rythme de base (1 = temps réel, 2 = dynamique). */
   pace?: number;
@@ -97,6 +99,8 @@ export class Game {
   readonly sea: string;
   readonly collisions: boolean;
   readonly cls: BoatClass;
+  /** Facteur de distance à la ligne au départ (bateaux lents : plus près). */
+  private startK = 1;
   readonly cal: Calibration;
   assist: Assist;
   t: number;
@@ -167,7 +171,7 @@ export class Game {
     this.balance = o.balance ?? 0;
     this.waveAmp = this.seaAmp(o.startT ?? -this.pre);
     this.sky = o.sky && o.sky !== 'auto' ? o.sky : (this.met.sky ?? 'soleil');
-    this.cls = o.cls ?? IMOCA;
+    this.cls = o.cls ?? classById(o.boat);
     this.cal = calibration(this.cls);
     this.assist = o.assist ?? ASSISTS.equipier.a;
     this.t = o.startT ?? -this.pre;
@@ -175,11 +179,12 @@ export class Game {
     this.lastT = this.t - 1;
     this.wd = this.wind.dir(this.t);
     const rng = this.rng, c = this.course;
+    this.startK = clamp(polarSpeed(this.cls.polar, 12, 45) / 9.6, 0.5, 1);
     this.obstacles = [...c.marks.filter(m => m.island == null).map(m => ({ x: m.x, y: m.y, r: m.r })), { ...c.pin, r: 3 }, { ...c.cmte, r: 12 }];
     const n = Math.min(MAX_BOATS - 1, o.bots || 0), L = LEVELS[o.lvl ?? 1], tot = n + 1, sp = this.spread;
     for (let i = 0; i < tot; i++) {
       const x = -sp + (i + 0.5) * (2 * sp / tot) + rrange(rng, -15, 15), dir = rng() < 0.5 ? 1 : -1;
-      const y = rrange(rng, 280, 420);
+      const y = rrange(rng, 280, 420) * this.startK; // un bateau plus lent part plus près de la ligne
       const b = mkBoat(this.cls, { id: i, x, y, h: this.wd + dir * 95 * D, v: 3 });
       b.tack = b.lastTack = dir;
       if (i === 0) {
@@ -239,7 +244,7 @@ export class Game {
       case 'tack': case 'gybe': {
         this.startManeuver(e);
         const a = this.assist;
-        const todo = [!a.systems ? 'quille (K), foils (F), ballast (B)' : '', !a.sheets ? 'écoutes' : ''].filter(Boolean).join(', ');
+        const todo = [!a.systems && this.cls.systems ? 'quille (K), foils (F), ballast (B)' : '', !a.sheets ? 'écoutes' : ''].filter(Boolean).join(', ');
         this.say((e === 'tack' ? 'Virement de bord' : 'Empannage') + (todo ? ' : pense à ' + todo : ''));
         this.onSfx('winch'); break;
       }
@@ -521,14 +526,14 @@ export class Game {
   private coach(b: Boat, dt: number): void {
     this.coachT -= dt;
     if (this.coachT > 0 || this.msgT > 0.5 || b.knock > 0 || b.aground > 0 || this.t < -50) return;
-    const a = this.assist, cfg = config(b), best = bestFor(this, b), hd = b.heel / D;
+    const a = this.assist, cfg = config(b), best = bestFor(this, b), hd = b.heel / D, sysA = a.systems || !this.cls.systems;
     let m = '';
     if (hd > 32) m = 'Ça gîte trop : choque la GV, descends le chariot ou prends un ris';
-    else if (!a.systems && cfg.keelW < -0.2) m = 'Quille sous le vent ! Bascule-la au vent (K)';
-    else if (!a.systems && cfg.ballL > 0.3) m = 'Ballast sous le vent : transfère-le au vent (B)';
-    else if (!a.systems && cfg.foilWind > 0.5) m = 'Foil au vent sorti : il freine (F)';
-    else if (!a.systems && best && best.foilLee > 0.5 && cfg.foilLee < 0.3 && b.v > 6) m = 'Sors le foil sous le vent pour soulager le bateau (F)';
-    else if (!a.systems && cfg.keelW < 0.3 && b.tws > 9 && Math.abs(b.twa) < 130 * D) m = 'Bascule la quille au vent pour redresser (K)';
+    else if (!sysA && cfg.keelW < -0.2) m = 'Quille sous le vent ! Bascule-la au vent (K)';
+    else if (!sysA && cfg.ballL > 0.3) m = 'Ballast sous le vent : transfère-le au vent (B)';
+    else if (!sysA && cfg.foilWind > 0.5) m = 'Foil au vent sorti : il freine (F)';
+    else if (!sysA && best && best.foilLee > 0.5 && cfg.foilLee < 0.3 && b.v > 6) m = 'Sors le foil sous le vent pour soulager le bateau (F)';
+    else if (!sysA && cfg.keelW < 0.3 && b.tws > 9 && Math.abs(b.twa) < 130 * D) m = 'Bascule la quille au vent pour redresser (K)';
     else if (!a.sails && best && best.head !== b.head && !b.task) m = 'Voile conseillée : ' + this.cls.heads[best.head].name + ' (touche ' + (best.head + 1) + ')';
     else if (!a.sails && best && best.reefs > b.reefs && !b.task) m = 'Trop de toile : prends un ris (P)';
     else if (!a.sails && best && best.reefs < b.reefs && !b.task) m = 'Tu peux larguer un ris (O)';
@@ -559,7 +564,7 @@ export class Game {
 
   private collide(): void {
     if (!this.collisions) return;
-    const L = this.boats, R = 16;
+    const L = this.boats, R = this.cls.loa * 0.875;
     for (let i = 0; i < L.length; i++) for (let j = i + 1; j < L.length; j++) {
       const a = L[i], b = L[j], dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
       if (d < R && d > 0 && a.fin == null && b.fin == null) {

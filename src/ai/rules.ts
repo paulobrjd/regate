@@ -10,10 +10,12 @@ import { polarSpeed } from '../physics/polar';
 import type { Boat } from '../physics/boat';
 import type { Course } from '../game/course';
 
+/** Longueur de référence (IMOCA) ; chaque calcul utilise la longueur du bateau concerné. */
 export const LOA = 18.3;
 /** Interrupteur (comparaisons dans les tests). */
 export const RULES = { on: true };
 export const ZONE = 3 * LOA;
+const zone = (b: Boat) => 3 * b.cls.loa;
 
 export type Reason = 'tribord' | 'sousLeVent' | 'devant' | 'bouee';
 export const REASON_TXT: Record<Reason, string> = {
@@ -41,14 +43,14 @@ export function giveWay(a: Boat, b: Boat, wd: number, c: Course): { who: Boat; w
   const ma = markOf(a, c), mb = markOf(b, c);
   if (ma && ma === mb) {
     const da = Math.hypot(a.x - ma.x, a.y - ma.y), db = Math.hypot(b.x - mb.x, b.y - mb.y);
-    if (da < ZONE && db < ZONE) return { who: da > db ? a : b, why: 'bouee' };
+    if (da < zone(a) && db < zone(b)) return { who: da > db ? a : b, why: 'bouee' };
   }
   // règle 10 : amures opposées (tack = +1 : bâbord amures)
   if (a.tack !== b.tack) return { who: a.tack > 0 ? a : b, why: 'tribord' };
   // même amure : recouvrement ?
   const fx = Math.sin(a.h), fy = -Math.cos(a.h), dx = b.x - a.x, dy = b.y - a.y;
   const along = dx * fx + dy * fy;
-  if (Math.abs(along) < LOA) {
+  if (Math.abs(along) < a.cls.loa) {
     // règle 11 : le plus au vent s'écarte (le vent vient de la direction wd)
     const ux = Math.sin(wd), uy = -Math.cos(wd);
     return { who: dx * ux + dy * uy > 0 ? b : a, why: 'sousLeVent' };
@@ -69,7 +71,7 @@ const vel = (b: Boat) => ({ x: Math.sin(b.h) * Math.max(0.5, b.v), y: -Math.cos(
 export interface Threat { o: Boat; d: number; t: number; mine: boolean; why: Reason }
 
 /** Menaces de collision pour b sur sa route actuelle (horizon 30 s). */
-export function threats(b: Boat, others: Boat[], wd: number, c: Course, H = 30, safe = 2.2 * LOA): Threat[] {
+export function threats(b: Boat, others: Boat[], wd: number, c: Course, H = 30, safe = 2.2 * b.cls.loa): Threat[] {
   const out: Threat[] = [], vb = vel(b);
   for (const o of others) {
     if (o === b || o.fin != null || o.knock > 0 || o.aground > 0) continue;
@@ -87,7 +89,7 @@ export function threats(b: Boat, others: Boat[], wd: number, c: Course, H = 30, 
  */
 export function avoid(b: Boat, others: Boat[], h: number, wd: number, c: Course, up: number): { h: number; hail: Threat | null; brake: boolean } {
   // près d'une bouée tout le monde manœuvre : anticipation courte et marge plus serrée ; au large, on voit loin
-  const mk = markOf(b, c), nearMark = !!mk && Math.hypot(b.x - mk.x, b.y - mk.y) < 180;
+  const LOA = b.cls.loa, mk = markOf(b, c), nearMark = !!mk && Math.hypot(b.x - mk.x, b.y - mk.y) < LOA * 10;
   const H = nearMark ? 25 : 40, safe = (nearMark ? 2 : 2.4) * LOA;
   const cur = threats(b, others, wd, c, H, safe);
   let hail: Threat | null = null;
