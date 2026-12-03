@@ -2,20 +2,20 @@
 // vedettes de spectateurs, hélicoptère TV, mouettes et dauphins.
 import * as T from 'three';
 import { ISLANDS, shoreR, islandHeight, type Island } from '../physics/world';
-import { waveH } from '../physics/waves';
 import { makeRng, norm, TAU, clamp } from '../util/math';
 import type { Game } from '../game/game';
 import type { Venue } from '../game/venue';
 import type { Boat } from '../physics/boat';
+import { Traffic } from './traffic';
+import { Trail, type WakeSrc } from './wakefx';
 
 const std = (color: string, rough = 0.7) => new T.MeshStandardMaterial({ color, roughness: rough });
 
-interface Spectator { g: T.Group; wake: T.Mesh<T.PlaneGeometry, T.MeshBasicMaterial>; x: number; z: number; h: number; v: number; ox: number; oz: number; follow: 'me' | 'lead' | 'start' }
+interface Spectator { g: T.Group; trail: Trail; x: number; z: number; h: number; v: number; ox: number; oz: number; follow: 'me' | 'lead' | 'start' }
 interface Gull { g: T.Group; wl: T.Mesh; wr: T.Mesh; a: number; r: number; y: number; w: number; ph: number }
 interface Dolphin { g: T.Group; side: number; fwd: number; ph: number; lastUp: boolean }
 
 export class Decor {
-  private amp = 1; private rt = 0;
   private rotors: T.Object3D[] = [];
   private ship = new T.Group();
   private spect: Spectator[] = [];
@@ -27,8 +27,10 @@ export class Decor {
   private venue: Venue | null = null;
   /** Nuit : fenêtres allumées, feux d'obstacle rouges qui clignotent. */
   private windows: T.Points[] = []; private redLights: T.Mesh[] = [];
+  /** Trafic et vie marine (voiliers, vedettes, chalutier, ferry, kites, baleine, fous, rochers, balisage). */
+  private traffic: Traffic;
 
-  constructor(private scene: T.Scene, private splash: (x: number, y: number, z: number, n: number) => void) {
+  constructor(private scene: T.Scene, private splash: (x: number, y: number, z: number, n: number, up?: number) => void, private hf: (x: number, z: number) => number) {
     const rng = makeRng(2024);
     scene.add(this.islandG, this.windG);
     this.windFarm();
@@ -37,9 +39,17 @@ export class Decor {
     this.helicopter();
     this.birds(rng);
     this.mkDolphins();
+    this.traffic = new Traffic(scene, splash, hf);
   }
 
-  private wh(x: number, z: number): number { return waveH(x, z, this.rt, this.amp); }
+  /** Sillages des vedettes de spectateurs et du trafic. */
+  wakeSrcs(): WakeSrc[] {
+    const out = this.traffic.wakeSrcs();
+    for (const s of this.spect) if (s.g.visible) out.push({ trail: s.trail, x: s.x, z: s.z, h: s.h, v: s.v, L: 10, B: 3.8, k: 1.6 });
+    return out;
+  }
+
+  private wh(x: number, z: number): number { return this.hf(x, z); }
 
   /** Change de plan d'eau : reconstruit le décor des îles, montre ou cache le reste. */
   setVenue(v: Venue): void {
@@ -51,7 +61,8 @@ export class Decor {
     this.forests(rng); this.villages(rng); this.harbour(rng);
     this.windG.visible = !!v.decor.windFarm;
     this.ship.visible = !!v.decor.cargo;
-    for (const s of this.spect) { s.g.visible = !!v.decor.spectators; s.wake.visible = !!v.decor.spectators; }
+    for (const s of this.spect) s.g.visible = !!v.decor.spectators;
+    this.traffic.setVenue(v);
     if (v.decor.mountains && !this.mountG) this.mountG = this.mountains();
     if (this.mountG) this.mountG.visible = !!v.decor.mountains;
   }
@@ -84,14 +95,27 @@ export class Decor {
         pts.push({ x: isl.x + Math.cos(th) * R, y, z: isl.y + Math.sin(th) * R, s: 3 + rng() * 2.5, h: 11 + rng() * 12 });
       }
     }
+    // un tiers de sapins, le reste en feuillus ronds et pins parasols (houppier plat sur un tronc)
     const cone = new T.ConeGeometry(1, 1, 7); cone.translate(0, 0.5, 0);
-    const trees = new T.InstancedMesh(cone, std('#ffffff', 0.9), pts.length);
+    const ball = new T.IcosahedronGeometry(1, 1); ball.translate(0, 1, 0);
+    { const q = ball.attributes.position as T.BufferAttribute, r2 = makeRng(9); for (let i = 0; i < q.count; i++) { const k = 0.85 + r2() * 0.3; q.setXYZ(i, q.getX(i) * k, q.getY(i) * k, q.getZ(i) * k); } ball.computeVertexNormals(); }
+    const trunk = new T.CylinderGeometry(0.08, 0.12, 1, 5); trunk.translate(0, 0.5, 0);
+    const kind = pts.map(() => rng()), nC = kind.filter(k => k < 0.35).length, nB = pts.length - nC;
+    const cones = new T.InstancedMesh(cone, std('#ffffff', 0.9), nC), balls = new T.InstancedMesh(ball, std('#ffffff', 0.95), nB), trunks = new T.InstancedMesh(trunk, std('#5b4632', 0.95), nB);
     const m = new T.Matrix4(), c = new T.Color();
+    let ic = 0, ib = 0;
     pts.forEach((p, i) => {
-      m.makeScale(p.s, p.h, p.s); m.setPosition(p.x, p.y - 0.5, p.z); trees.setMatrixAt(i, m);
-      c.setHSL(0.28 + rng() * 0.06, 0.45, 0.17 + rng() * 0.1); trees.setColorAt(i, c);
+      if (kind[i] < 0.35) {
+        m.makeScale(p.s, p.h, p.s); m.setPosition(p.x, p.y - 0.5, p.z); cones.setMatrixAt(ic, m);
+        c.setHSL(0.28 + rng() * 0.06, 0.45, 0.15 + rng() * 0.08); cones.setColorAt(ic++, c);
+      } else {
+        const pine = kind[i] > 0.8, cr = p.s * (pine ? 1.5 : 1.1) * (0.8 + rng() * 0.5), th = p.h * (pine ? 0.75 : 0.45), ch = pine ? cr * 0.35 : cr * 0.8;
+        m.makeScale(cr, ch, cr); m.setPosition(p.x, p.y + th - ch * 0.6, p.z); balls.setMatrixAt(ib, m);
+        c.setHSL(0.2 + rng() * 0.1, 0.35 + rng() * 0.2, 0.2 + rng() * 0.12); balls.setColorAt(ib, c);
+        m.makeScale(p.s * (pine ? 1.6 : 2.2), th, p.s * (pine ? 1.6 : 2.2)); m.setPosition(p.x, p.y - 0.3, p.z); trunks.setMatrixAt(ib++, m);
+      }
     });
-    trees.castShadow = false; this.islandG.add(trees);
+    this.islandG.add(cones, balls, trunks);
   }
 
   private villages(rng: () => number): void {
@@ -196,7 +220,6 @@ export class Decor {
   private spectators(rng: () => number): void {
     const plan = new T.Shape(); plan.moveTo(0, -5); plan.quadraticCurveTo(2, -2.5, 1.9, 2.5); plan.lineTo(1.7, 4); plan.lineTo(-1.7, 4); plan.lineTo(-1.9, 2.5); plan.quadraticCurveTo(-2, -2.5, 0, -5);
     const hullG = new T.ExtrudeGeometry(plan, { depth: 1.3, bevelEnabled: true, bevelSize: 0.15, bevelThickness: 0.15, bevelSegments: 2 }); hullG.rotateX(-Math.PI / 2); hullG.translate(0, -0.3, 0);
-    const wakeTex = (() => { const c = document.createElement('canvas'); c.width = 32; c.height = 128; const x = c.getContext('2d')!; const g = x.createLinearGradient(0, 0, 0, 128); g.addColorStop(0, 'rgba(255,255,255,.9)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.beginPath(); x.moveTo(12, 0); x.lineTo(20, 0); x.lineTo(32, 128); x.lineTo(0, 128); x.fill(); return new T.CanvasTexture(c); })();
     const cols = ['#ffffff', '#1f3a5f', '#c0392b', '#f4f6f7', '#2c3e50', '#e67e22', '#ffffff', '#16a085'];
     for (let i = 0; i < 8; i++) {
       const g = new T.Group();
@@ -205,12 +228,10 @@ export class Decor {
       const win = new T.Mesh(new T.BoxGeometry(2.25, 0.6, 0.1), new T.MeshStandardMaterial({ color: '#10202b', roughness: 0.05 })); win.position.set(0, 1.7, -0.75); win.rotation.x = -0.5; g.add(win);
       const fl = new T.Mesh(new T.PlaneGeometry(0.9, 0.6), new T.MeshBasicMaterial({ color: ['#0055a4', '#ff6a1f', '#ffd23f'][i % 3], side: T.DoubleSide })); fl.position.set(0.45, 3.4, 3.6); g.add(fl);
       const pole = new T.Mesh(new T.CylinderGeometry(0.03, 0.03, 2.2, 5), std('#c9ced3')); pole.position.set(0, 2.6, 3.6); g.add(pole);
-      const wake = new T.Mesh(new T.PlaneGeometry(5, 26), new T.MeshBasicMaterial({ map: wakeTex, transparent: true, depthWrite: false, opacity: 0 }));
-      wake.rotation.x = -Math.PI / 2; wake.renderOrder = 4; this.scene.add(wake);
       this.scene.add(g);
       const follow = i < 3 ? 'me' : i < 6 ? 'lead' : 'start';
       const side = i % 2 ? 1 : -1;
-      this.spect.push({ g, wake, x: (rng() - 0.5) * 1200, z: 700 + rng() * 300, h: rng() * TAU, v: 0, ox: side * (150 + rng() * 120), oz: 120 + rng() * 200, follow });
+      this.spect.push({ g, trail: new Trail(0.3, 24), x: (rng() - 0.5) * 1200, z: 700 + rng() * 300, h: rng() * TAU, v: 0, ox: side * (150 + rng() * 120), oz: 120 + rng() * 200, follow });
     }
   }
 
@@ -263,7 +284,8 @@ export class Decor {
 
   // ---------- animation ----------
   update(g: Game, boats: Boat[], me: Boat, dt: number, rt: number, amp: number): void {
-    this.amp = amp; this.rt = rt;
+    void amp;
+    this.traffic.update(g, boats, me, dt, rt, amp);
     for (const r of this.rotors) r.rotation.z += dt * 1.1;
     // cargo : longe le plan d'eau, très loin
     { const L = 40000, s = ((rt * 7) % L + L) % L, z = 9000 - s; this.ship.position.set(9200, this.wh(9200, z) * 0.2, z); }
@@ -284,8 +306,7 @@ export class Decor {
       s.x += Math.sin(s.h) * s.v * dt; s.z += -Math.cos(s.h) * s.v * dt;
       const y = this.wh(s.x, s.z) * 0.8;
       s.g.position.set(s.x, y + 0.2, s.z); s.g.rotation.set(-Math.min(0.12, s.v * 0.008), -s.h, Math.sin(rt * 1.3 + s.ox) * 0.04, 'YXZ');
-      s.wake.position.set(s.x - Math.sin(s.h) * 15, y + 0.15, s.z + Math.cos(s.h) * 15); s.wake.rotation.set(-Math.PI / 2, 0, -s.h);
-      s.wake.material.opacity = clamp(s.v / 10, 0, 0.8);
+      s.trail.push(s.x, s.z, s.h, s.v, rt);
     }
     // hélicoptère TV : tourne autour de la tête de course
     {

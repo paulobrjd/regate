@@ -18,11 +18,14 @@ import { buildUltim, ULTIM_GEO } from './ultim';
 import { Crew } from './crew';
 import { Rope, braidTex } from './rope';
 import { Decor } from './decor';
+import { WakeMap, Trail, type WakeSrc } from './wakefx';
 import { cotMainTex, cotHeadTex } from './sails';
 import { Skipper } from './skipper';
 import { raceMark, lineTower, FloatLine, palette } from './marks';
 
 const NU = 20, NV = 32;
+/** Clapot de vent (rendu seulement) : [amplitude, direction x, direction z, nombre d'onde, cambrure]. */
+const CHOP: [number, number, number, number, number][] = [[0.15, 0.25, 0.97, 0.42, 0.1], [0.1, -0.5, 0.87, 0.7, 0.09], [0.055, 0.7, 0.7, 1.15, 0.07]];
 
 /** Ligne moyenne d'un profil d'aile (NACA 4 chiffres), normalisée à 1 au creux maximal situé en p. */
 function camberLine(u: number, p: number): number {
@@ -52,8 +55,10 @@ interface Rec {
   lift?: number;
   sail: { boom: number; boomV: number; luffM: number; luffH: number; breath: number; side: number };
   lb: T.Sprite; name: string; heel: number; used: boolean; sideS?: number; prevS?: number; headId: string;
+  /** Trace dans l'eau (carte d'écume) et tenue à la mer : pilonnement, tangage, roulis sur ressorts amortis. */
+  trail: Trail; flyP?: number; dyn: { y: number; vy: number; p: number; vp: number; ro: number; vro: number; slam: number } | null; fly: number;
 }
-interface Drop { x: number; y: number; z: number; vx: number; vy: number; vz: number; a: number }
+interface Drop { x: number; y: number; z: number; vx: number; vy: number; vz: number; a: number; wx?: number; wz?: number }
 export interface Look { yaw: number; pitch: number; idle: number }
 
 export class Scene3D {
@@ -76,7 +81,13 @@ export class Scene3D {
   /** Temps de course (négatif avant le départ), pour l'équipage. */
   private raceT = 0;
   private dotTex: T.CanvasTexture;
-  private wake: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
+  /** Carte d'écume lue par la mer : sillages, vagues d'étrave, écume des coques. */
+  private wakeMap = new WakeMap();
+  /** Embruns fins (brume) emportés par le vent. */
+  private mist!: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
+  private mists: Drop[] = [];
+  private lastBoats = new Map<number, Boat>();
+  private wind = { x: 0, z: 0 };
   private spray: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
   /** Écume posée sur l'eau autour du bateau : immobile dans le monde, elle défile et fait sentir la vitesse. */
   private flecks: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
@@ -187,26 +198,37 @@ export class Scene3D {
     const waves = WV.map(([A, dx, dz, k, st]) => {
       const Q = st / (k * A), w = Math.sqrt(9.8 * k);
       return `{vec2 d=Rw*vec2(${f(dx)},${f(dz)});float ph=${f(k)}*dot(d,p0)-t*${f(w)};float c=cos(ph),s=sin(ph);P.x+=a*${f(Q * A)}*d.x*c;P.z+=a*${f(Q * A)}*d.y*c;P.y+=a*${f(A)}*s;N.x-=a*${f(k * A)}*d.x*c;N.z-=a*${f(k * A)}*d.y*c;N.y-=a*${f(st)}*s;J-=a*${f(st)}*s;}`;
+    }).join('') + CHOP.map(([A, dx, dz, k, st]) => {
+      // clapot levé par le vent : court, orienté avec le vent, il s'efface au loin
+      const Q = st / (k * A), w = Math.sqrt(9.8 * k);
+      return `{vec2 d=Rc*vec2(${f(dx)},${f(dz)});float ph=${f(k)}*dot(d,p0)-t*${f(w)};float c=cos(ph),s=sin(ph);P.x+=ac*${f(Q * A)}*d.x*c;P.z+=ac*${f(Q * A)}*d.y*c;P.y+=ac*${f(A)}*s;N.x-=ac*${f(k * A)}*d.x*c;N.z-=ac*${f(k * A)}*d.y*c;N.y-=ac*${f(st)}*s;J-=ac*${f(st)}*s;}`;
     }).join('');
-    this.wU = { rot: { value: new T.Vector2(1, 0) }, chop: { value: 1 }, amp: { value: 1 }, t: { value: 0 }, off: { value: new T.Vector2() }, sun: { value: sunDir }, gT: { value: this.gTex }, gC: { value: new T.Vector2() }, gS: { value: this.gS }, fogC: { value: FOG }, isl: { value: Array.from({ length: 16 }, () => new T.Vector4(1e7, 1e7, 1, 0)) }, nIsl: { value: 0 }, deepC: { value: new T.Vector3(0.02, 0.17, 0.28) }, skyLo: { value: new T.Vector3(0.76, 0.86, 0.92) }, skyHi: { value: new T.Vector3(0.3, 0.53, 0.78) } };
+    this.wU = { rot: { value: new T.Vector2(1, 0) }, chop: { value: 1 }, amp: { value: 1 }, t: { value: 0 }, off: { value: new T.Vector2() }, sun: { value: sunDir }, gT: { value: this.gTex }, gC: { value: new T.Vector2() }, gS: { value: this.gS }, fogC: { value: FOG }, isl: { value: Array.from({ length: 16 }, () => new T.Vector4(1e7, 1e7, 1, 0)) }, nIsl: { value: 0 }, deepC: { value: new T.Vector3(0.02, 0.17, 0.28) }, skyLo: { value: new T.Vector3(0.76, 0.86, 0.92) }, skyHi: { value: new T.Vector3(0.3, 0.53, 0.78) }, wkT: { value: this.wakeMap.tex }, crot: { value: new T.Vector2(1, 0) }, cA: { value: 0 }, wkC: { value: this.wakeMap.center }, wkS: { value: this.wakeMap.span } };
     const water = new T.Mesh(this.radialGrid(150, 256, 12000), new T.ShaderMaterial({
       uniforms: this.wU,
-      vertexShader: 'uniform float t,amp;uniform vec2 off,rot;varying vec3 vW;varying vec3 vN;varying float vJ;void main(){mat2 Rw=mat2(rot.x,rot.y,-rot.y,rot.x);vec2 p0=position.xz+off;float a=amp*(1.-smoothstep(900.,2600.,length(position.xz)));vec3 P=vec3(p0.x,0.,p0.y);vec3 N=vec3(0.,1.,0.);float J=1.;' + waves + 'vN=normalize(N);vJ=J;vW=P;gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);}',
-      fragmentShader: `uniform vec3 sun,fogC;uniform float t,gS,chop;uniform sampler2D gT;uniform vec2 gC;uniform vec4 isl[16];uniform int nIsl;uniform vec3 deepC,skyLo,skyHi;varying vec3 vW,vN;varying float vJ;
+      vertexShader: 'uniform float t,amp,wkS,cA;uniform vec2 off,rot,wkC,crot;uniform sampler2D wkT;varying vec3 vW;varying vec3 vN;varying float vJ;void main(){mat2 Rw=mat2(rot.x,rot.y,-rot.y,rot.x);vec2 p0=position.xz+off;float a=amp*(1.-smoothstep(900.,2600.,length(position.xz)));mat2 Rc=mat2(crot.x,crot.y,-crot.y,crot.x);float ac=cA*(1.-smoothstep(160.,700.,length(position.xz)));vec3 P=vec3(p0.x,0.,p0.y);vec3 N=vec3(0.,1.,0.);float J=1.;' + waves + 'vec2 wq=(P.xz-wkC)/wkS+.5;if(wq.x>0.&&wq.x<1.&&wq.y>0.&&wq.y<1.)P.y+=texture2D(wkT,wq).b*.3;vN=normalize(N);vJ=J;vW=P;gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);}',
+      fragmentShader: `uniform vec3 sun,fogC;uniform float t,gS,chop,wkS;uniform vec2 wkC;uniform sampler2D wkT;uniform sampler2D gT;uniform vec2 gC;uniform vec4 isl[16];uniform int nIsl;uniform vec3 deepC,skyLo,skyHi;varying vec3 vW,vN;varying float vJ;
 float hs(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float vn(vec2 p){vec2 i=floor(p),q=fract(p);q=q*q*(3.-2.*q);return mix(mix(hs(i),hs(i+vec2(1.,0.)),q.x),mix(hs(i+vec2(0.,1.)),hs(i+vec2(1.,1.)),q.x),q.y);}
 void main(){float d=length(cameraPosition.xz-vW.xz);float fd=1.-smoothstep(40.,500.,d);
 vec2 uv=(vW.xz-gC)/gS+.5;float g=texture2D(gT,uv).r*(1.-smoothstep(1500.,2000.,d));float r=(chop+g*2.)*fd;
 vec3 n=normalize(vN+r*vec3(sin(vW.x*1.7+t*2.1)*.03+sin(vW.z*3.1-vW.x*.7-t*2.9)*.022+(vn(vW.xz*1.3+t*.6)-.5)*.07,0.,cos(vW.z*1.9+t*1.6)*.03+sin(vW.x*2.7+vW.z*1.3+t*3.3)*.018+(vn(vW.zx*1.1-t*.5)-.5)*.07));
+vec2 wq=(vW.xz-wkC)/wkS+.5;vec3 wk=vec3(0.);
+if(wq.x>0.&&wq.x<1.&&wq.y>0.&&wq.y<1.){float e=1./512.,ef=smoothstep(0.,.1,min(min(wq.x,wq.y),min(1.-wq.x,1.-wq.y)));wk=texture2D(wkT,wq).rgb*ef;
+float bx=texture2D(wkT,wq+vec2(e,0.)).b-texture2D(wkT,wq-vec2(e,0.)).b,bz=texture2D(wkT,wq+vec2(0.,e)).b-texture2D(wkT,wq-vec2(0.,e)).b;
+n=normalize(n-vec3(bx,0.,bz)*ef*2.+wk.g*vec3(vn(vW.xz*2.3+t*1.3)-.5,0.,vn(vW.zx*2.1-t*1.1)-.5)*.5);}
 vec3 V=normalize(cameraPosition-vW);float fr=.02+.98*pow(1.-max(dot(n,V),0.),5.);
 vec3 R=reflect(-V,n);float sk=clamp(R.y,0.,1.);vec3 skyc=mix(skyLo,skyHi,pow(sk,.5));
-vec3 deep=mix(deepC,deepC*.55,g*.8);
+vec3 deep=mix(deepC,deepC*.55,g*.8);float wn=vn(vW.xz*.35+t*.05)*.6+vn(vW.xz*1.2-t*.08)*.4;deep=mix(deep,vec3(.08,.33,.37)*(.4+.6*skyLo.g),wk.g*(.15+.35*wn));
 float sss=clamp(vW.y*1.3,0.,1.)*(dot(V,-sun)*.5+.5);deep+=vec3(0.,.22,.2)*sss*.6;
 vec3 c=mix(deep,skyc,fr*.9);vec3 H=normalize(sun+V);c+=vec3(1.,.93,.8)*pow(max(dot(n,H),0.),500.)*1.8;
 float fn=vn(vW.xz*.9+t*.3)*.6+vn(vW.xz*3.1-t*.2)*.4;
 float foam=smoothstep(.55,.3,vJ)*(.45+g)*smoothstep(.4,.75,fn);
 foam+=g*smoothstep(.74,.9,vn(vW.xz*.22+vec2(t*.05,-t*.35)))*smoothstep(.45,.8,fn)*.9;
-c=mix(c,vec3(.93,.96,.98),clamp(foam,0.,1.)*mix(.2,1.,fd));
+float fl=clamp(dot(skyLo,vec3(.4))*1.25,.18,1.);vec3 fc=vec3(.93,.96,.98)*fl;
+c=mix(c,fc,clamp(foam,0.,1.)*mix(.2,1.,fd));
+float lace=vn(vW.xz*1.6+t*.12)*.55+vn(vW.xz*5.1-t*.09)*.45,w0=1.-wk.r*1.15;
+float wf=clamp(smoothstep(w0,w0+.2,lace)*1.2+wk.r*wk.r*.1,0.,1.);c=mix(c,fc*mix(1.,.85,lace),wf*.96);
 float sh=1e9;for(int i=0;i<16;i++){if(i>=nIsl)break;vec4 I=isl[i];vec2 q=vW.xz-I.xy;float th=atan(q.y,q.x),s=I.w;float R=I.z*(1.+.12*sin(3.*th+s)+.07*sin(5.*th+2.*s)+.04*sin(9.*th+3.*s));sh=min(sh,length(q)-R*1.04);}
 float shallow=smoothstep(450.,0.,sh);c=mix(c,mix(vec3(.05,.42,.45),vec3(.35,.75,.7),smoothstep(150.,0.,sh)),shallow*.55*(1.-fr*.6));
 c=mix(c,vec3(.95,.97,.98),smoothstep(90.,0.,sh)*smoothstep(.35,.7,vn(vW.xz*.15+vec2(t*.3,0.))+.3*sin(sh*.15-t*1.5))*.8);
@@ -240,10 +262,10 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 32, 32);
       return new T.CanvasTexture(c);
     })();
-    this.wake = this.pts(4000, [2.6, 3.6, 140], 6, 0.55);
+    this.mist = this.pts(700, [1.6, 7, 120], 2.6, 0.2);
     this.flecks = this.pts(700, [0.9, 0, 40], 4, 0.6);
     this.fleckXZ = new Float32Array(700 * 2).fill(1e9);
-    this.spray = this.pts(900, [0.5, 0.8, 26], 1.2, 0.85);
+    this.spray = this.pts(1800, [0.4, 0.9, 30], 1.6, 0.85);
 
     {
       const sh = new T.Shape(); sh.moveTo(0, -7); sh.lineTo(4.5, -1); sh.lineTo(1.6, -1); sh.lineTo(1.6, 6); sh.lineTo(-1.6, 6); sh.lineTo(-1.6, -1); sh.lineTo(-4.5, -1); sh.closePath();
@@ -270,12 +292,15 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       }
     }
     // décor vivant (îles habitées, spectateurs, faune…) ; les dauphins font des gerbes
-    this.decor = new Decor(scene, (x, y, z, n) => {
-      for (let i = 0; i < n && this.drops.length < 850; i++) {
-        const a = Math.random() * TAU, sp = 1 + Math.random() * 2;
-        this.drops.push({ x, y, z, vx: Math.cos(a) * sp, vy: 2 + Math.random() * 3, vz: Math.sin(a) * sp, a: 0 });
+    this.decor = new Decor(scene, (x, y, z, n, up = 0) => {
+      const near = Math.hypot(x - this.cam.position.x, z - this.cam.position.z) < 1200;
+      if (!near) return;
+      for (let i = 0; i < n && this.drops.length < 1800; i++) {
+        const a = Math.random() * TAU, sp = (1 + Math.random() * 2) * (up > 5 ? 0.35 : 1);
+        this.drops.push({ x, y, z, vx: Math.cos(a) * sp, vy: 2 + Math.random() * 3 + up * (0.6 + Math.random() * 0.5), vz: Math.sin(a) * sp, a: 0, wx: this.wind.x, wz: this.wind.z });
+        if (up > 3 && i % 3 === 0 && this.mists.length < 690) this.mists.push({ x, y: y + Math.random() * up * 0.5, z, vx: 0, vy: up * 0.4, vz: 0, a: 0, wx: this.wind.x, wz: this.wind.z });
       }
-    });
+   }, (x, z) => this.wh(x, z));
     {
       const N = 1500; this.rainPos = new Float32Array(N * 6);
       for (let i = 0; i < N; i++) { const x = (Math.random() - 0.5) * 120, y = Math.random() * 60, z = (Math.random() - 0.5) * 120; this.rainPos.set([x, y, z, x, y - 1.2, z], i * 6); }
@@ -453,7 +478,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const RN = 400, ropePos = new Float32Array(RN * 6), ropeCol = new Float32Array(RN * 6);
     const rg = new T.BufferGeometry(); rg.setAttribute('position', new T.BufferAttribute(ropePos, 3)); rg.setAttribute('color', new T.BufferAttribute(ropeCol, 3));
     const ropes = new T.LineSegments(rg, new T.LineBasicMaterial({ vertexColors: true })); ropes.frustumCulled = false; roll.add(ropes);
-    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
+    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '', trail: new Trail(), dyn: null, fly: 0,
       car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -(geo.sk?.helmX ?? 1.55), t: geo.sk?.helmT ?? 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
   }
 
@@ -586,20 +611,58 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     return { g, pos, age, n };
   }
 
-  private wh(x: number, z: number): number { return waveH(x, z, this.rt, this.amp); }
+  /** Hauteur de la mer vue à l'écran : la houle de la physique plus le clapot du vent. */
+  private wh(x: number, z: number): number { return waveH(x, z, this.rt, this.amp) + this.chopH(x, z); }
+  private chopA = 0; private chopC = 1; private chopS = 0;
+  private chopH(x: number, z: number): number {
+    if (this.chopA < 0.01) return 0;
+    let h = 0; const c = this.chopC, s = this.chopS, t = this.rt;
+    for (const [A, dx, dz, k] of CHOP) h += A * Math.sin(k * ((dx * c - dz * s) * x + (dx * s + dz * c) * z) - Math.sqrt(9.8 * k) * t);
+    return h * this.chopA;
+  }
 
   private placeBoat(r: Rec, b: Boat, dt: number, isMe: boolean, pov: boolean): void {
     const X = b.x, Z = b.y, tm = this.rt, tack = b.twa >= 0 ? 1 : -1, aa = Math.abs(b.awa) / D;
     const fx = Math.sin(b.h), fz = -Math.cos(b.h);
     const G = r.geo, hl = G.L * 0.44, hb = b.cls.beam * 0.45;
-    const y = this.wh(X, Z) * 0.8, pf = this.wh(X + fx * hl, Z + fz * hl), pb = this.wh(X - fx * hl, Z - fz * hl), pl = this.wh(X + fz * hb, Z - fx * hb) - this.wh(X - fz * hb, Z + fx * hb);
+    const y0 = this.wh(X, Z), pf = this.wh(X + fx * hl, Z + fz * hl), pb = this.wh(X - fx * hl, Z - fz * hl), pl = this.wh(X + fz * hb, Z - fx * hb) - this.wh(X - fz * hb, Z + fx * hb);
     // le foil soulage la coque ; un multicoque vole franchement et pivote sur son flotteur sous le vent
     const lift = G.flyH ? clamp((b.foilLift / 9.81 / b.cls.mass - 0.25) / 0.3, 0, 1) * G.flyH : Math.min(0.9, b.foilLift / 9.81 / 8000 * 1.6);
     r.heel += (b.heel - r.heel) * Math.min(1, dt * 4);
     const pivot = G.multiArm ? Math.sin(Math.min(Math.abs(r.heel), 20 * D)) * G.multiArm * 0.95 : 0;
     r.lift = (r.lift ?? 0) + (lift - (r.lift ?? 0)) * Math.min(1, dt * 1.5);
+    // tenue à la mer : la coque ne colle pas aux vagues, elle a de l'inertie. Elle monte sur la vague, la dépasse,
+    // décolle de la crête quand ça va vite (la mer se dérobe plus vite que la gravité) et retombe en tapant.
+    const flyF = G.flyH ? clamp((r.lift ?? 0) / G.flyH, 0, 1) : 0, kn = b.v / 0.514444;
+    r.fly = flyF;
+    const yT = ((pf + pb) * 0.25 + y0 * 0.5) * 0.92 * (1 - 0.7 * flyF);
+    const trim = clamp((kn - 9) * 0.0035, -0.012, 0.04) * (1 - flyF) - (b.knock > 0 ? 0.03 : 0); // l'étrave se lève au planing
+    const pT = Math.atan2(pf - pb, 2 * hl) * (1 - 0.75 * flyF) + trim - lift * 0.02;
+    const rT = Math.atan2(pl, 2 * hb) * 0.45 * (1 - 0.7 * flyF);
+    const Dy = r.dyn ?? (r.dyn = { y: yT, vy: 0, p: pT, vp: 0, ro: rT, vro: 0, slam: 0 });
+    if (Math.abs(Dy.y - yT) > 6) { Dy.y = yT; Dy.vy = 0; Dy.p = pT; Dy.vp = 0; }
+    {
+      const w = Math.sqrt(9.81 / Math.max(4, G.L * 0.55)) * 1.6, wp = w * 1.15, wr = w * 0.85;
+      const ns = Math.min(8, Math.ceil(dt * 120)), h = dt / Math.max(1, ns);
+      for (let k = 0; k < ns; k++) {
+        const wet = Dy.y < yT + 0.04; // hors de l'eau, seule la gravité la rappelle
+        let ay = (wet ? w * w * (yT - Dy.y) : w * w * 0.1 * (yT - Dy.y)) - 2 * (wet ? 0.34 : 0.05) * w * Dy.vy;
+        if (ay < -9.81) ay = -9.81;
+        Dy.vy += ay * h; Dy.y += Dy.vy * h;
+        Dy.vp += (wp * wp * (pT - Dy.p) - 2 * 0.27 * wp * Dy.vp) * h; Dy.p += Dy.vp * h;
+        Dy.vro += (wr * wr * (rT - Dy.ro) - 2 * 0.16 * wr * Dy.vro) * h; Dy.ro += Dy.vro * h;
+      }
+      Dy.slam -= dt;
+    }
+    const y = Dy.y;
+    // l'étrave retombe dans la vague : coup de boutoir, gerbe d'eau, la caméra encaisse
+    let slam = 0;
+    if (Dy.slam <= 0 && flyF < 0.5 && b.v > 2.5 && Dy.vp < -0.16 && Dy.p < pT && pf > y - 0.2) {
+      slam = clamp((-Dy.vp - 0.16) * 3 + (b.v - 2.5) * 0.04, 0.15, 1); Dy.slam = 0.7;
+      if (isMe) this.shake += slam * 0.25;
+    }
     r.yaw.position.set(X, y + r.lift + pivot - (b.knock > 0 ? 0.4 : 0), Z); r.yaw.rotation.y = -b.h;
-    r.roll.rotation.set(Math.atan2(pf - pb, 2 * hl) * (G.flyH ? 0.9 - 0.6 * (r.lift ?? 0) / G.flyH : 0.9) - lift * 0.02, 0, -tack * r.heel + Math.atan2(pl, 2 * hb) * 0.3, 'YXZ');
+    r.roll.rotation.set(Dy.p, 0, -tack * r.heel + Dy.ro, 'YXZ');
     if (r.sideS == null) r.sideS = -tack;
     // côté de la bôme : sous le vent (le vent vient de bâbord quand tack > 0 → bôme à tribord, +x)
     const gy = aa > 100, rate = dt * (gy ? 5 : 1.4); r.sideS += clamp(tack - r.sideS, -rate, rate);
@@ -656,15 +719,72 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     if (heavy) this.updateRopes(r, b, ss, tm, isMe);
     r.lb.visible = !isMe; r.used = true;
     if (isMe && r.hmesh.visible) this.setTells(r, b, ss, tm);
-    // embruns
-    const drops = this.drops;
-    if (b.knock <= 0 && b.v > 4.5 && drops.length < 850) {
-      let n = (b.v - 4.5) * dt * 70 * (1 + Math.max(0, (pb - pf)) * 4) * (isMe ? 1.5 : 1);
-      while (n > 0 && (n >= 1 || Math.random() < n)) {
-        n--; const sd = Math.random() < 0.5 ? -1 : 1, bx = X + fx * G.L * 0.46, bz = Z + fz * G.L * 0.46;
-        drops.push({ x: bx + fz * sd * 1.2, y: y + 0.4, z: bz - fx * sd * 1.2, vx: fx * b.v * 0.3 + fz * sd * (2 + Math.random() * 4), vy: 2 + Math.random() * (2 + b.v * 0.35), vz: fz * b.v * 0.3 - fx * sd * (2 + Math.random() * 4), a: 0 });
+    // trace pour la carte d'écume
+    r.trail.push(X, Z, b.h, b.knock > 0 ? b.v * 0.3 : b.v, tm, flyF);
+    // embruns : moustaches d'étrave, gerbes quand elle tape, jet des safrans, gerbes des foils en vol
+    const drops = this.drops, mists = this.mists, MAXD = 1800, near = isMe || camD < 500;
+    if (b.knock <= 0 && near && drops.length < MAXD) {
+      const wnd = this.wind, hull = 1 - flyF, rx = -fz, rz = fx;
+      const bx = X + fx * G.L * 0.44, bz = Z + fz * G.L * 0.44, by = y + 0.3;
+      const add = (x: number, yy: number, z: number, vx: number, vy: number, vz: number, mist = false) => {
+        if (mist) { if (mists.length < 690) mists.push({ x, y: yy, z, vx, vy, vz, a: 0, wx: wnd.x, wz: wnd.z }); }
+        else if (drops.length < MAXD) drops.push({ x, y: yy, z, vx, vy, vz, a: 0, wx: wnd.x, wz: wnd.z });
+      };
+      const emit = (rate: number, f: () => void) => { let n = rate; while (n > 0 && (n >= 1 || Math.random() < n)) { n--; f(); } };
+      // moustaches : deux nappes qui s'ouvrent de part et d'autre de l'étrave
+      emit(Math.max(0, b.v - 3) * dt * 40 * hull * (1 + Math.max(0, -Dy.vp) * 5) * (isMe ? 1.4 : 0.6), () => {
+        const sd = Math.random() < 0.5 ? -1 : 1, o = 0.4 + Math.random() * G.L * 0.12, out = 2 + Math.random() * 3 + b.v * 0.22;
+        add(bx - fx * o * 0.6 + rx * sd * (0.5 + o * 0.25), by, bz - fz * o * 0.6 + rz * sd * (0.5 + o * 0.25),
+          fx * b.v * 0.55 + rx * sd * out, 1.2 + Math.random() * (1.2 + b.v * 0.22), fz * b.v * 0.55 + rz * sd * out);
+        if (b.tws > 16 && Math.random() < 0.15) add(bx, by + 0.4, bz, fx * b.v * 0.4, 1 + Math.random() * 2, fz * b.v * 0.4, true);
+      });
+      // l'étrave tape : grosse gerbe en éventail et un nuage d'embruns que le vent emporte sur le pont
+      if (slam > 0) {
+        emit(40 + slam * 160 * (isMe ? 1 : 0.4), () => {
+          const sd = Math.random() < 0.5 ? -1 : 1, out = 1.5 + Math.random() * (3 + slam * 5);
+          add(bx + rx * sd * Math.random() * 1.2, by, bz + rz * sd * Math.random() * 1.2, fx * b.v * (0.5 + Math.random() * 0.4) + rx * sd * out, 3 + Math.random() * (3 + slam * 6), fz * b.v * (0.5 + Math.random() * 0.4) + rz * sd * out);
+        });
+        emit(12 + slam * 40, () => add(bx + (Math.random() - 0.5) * 3, by + 0.5 + Math.random() * 2, bz + (Math.random() - 0.5) * 3, fx * b.v * 0.6, 1.5 + Math.random() * 3, fz * b.v * 0.6, true));
+      }
+      // safrans et poupe : un jet d'eau qui monte en panache derrière le bateau quand ça va vite
+      emit(Math.max(0, b.v - 6.5) * dt * 18 * (isMe ? 1 : 0.5), () => {
+        const sx = X - fx * G.L * 0.5 + rx * (Math.random() - 0.5) * b.cls.beam * 0.6, sz = Z - fz * G.L * 0.5 + rz * (Math.random() - 0.5) * b.cls.beam * 0.6;
+        add(sx, y + 0.1, sz, fx * b.v * 0.25 + (Math.random() - 0.5), 1 + Math.random() * (1 + b.v * 0.12), fz * b.v * 0.25 + (Math.random() - 0.5));
+      });
+      // la coque sort de l'eau : l'eau ruisselle tout du long ; elle y retombe : gerbe sur toute la longueur
+      const liftF = G.flyH ? flyF : clamp((r.lift ?? 0) / 0.9, 0, 1), dF = liftF - (r.flyP ?? liftF); r.flyP = liftF;
+      const hullY = y + (r.lift ?? 0) + pivot - 0.4;
+      if (dF > 0.001 || liftF > 0.3) emit(Math.max(0, dF) * 900 + liftF * dt * 30 * (isMe ? 1 : 0.4), () => {
+        const al = (Math.random() - 0.5) * G.L * 0.8, o = G.multiArm && Math.random() < 0.5 ? (b.twa >= 0 ? -1 : 1) * G.multiArm : (Math.random() - 0.5) * b.cls.beam * 0.4;
+        add(X + fx * al + rx * o, hullY, Z + fz * al + rz * o, fx * b.v * 0.85, -Math.random() * 1.5, fz * b.v * 0.85);
+      });
+      if (dF < -0.006) emit(Math.min(220, -dF * 6000) * (isMe ? 1 : 0.4), () => {
+        const al = (Math.random() - 0.3) * G.L * 0.7, sd = Math.random() < 0.5 ? -1 : 1, out = 2 + Math.random() * 5;
+        add(X + fx * al + rx * sd * b.cls.beam * 0.25, y + 0.2, Z + fz * al + rz * sd * b.cls.beam * 0.25, fx * b.v * 0.6 + rx * sd * out, 2 + Math.random() * 5, fz * b.v * 0.6 + rz * sd * out);
+      });
+      // en vol : gerbes en queue de coq au foil sous le vent et aux safrans
+      if (flyF > 0.15) {
+        const lee = (b.twa >= 0 ? 1 : -1), arm = G.multiArm ?? 2;
+        emit(flyF * Math.max(0, b.v - 6) * dt * 45 * (isMe ? 1 : 0.5), () => {
+          const which = Math.random(), o = which < 0.55 ? lee * arm : which < 0.8 ? 0 : lee * arm * 0.95;
+          const al = which < 0.55 ? -G.L * 0.05 : -G.L * 0.48;
+          add(X + fx * al + rx * o, y - G.flyH! * 0.2, Z + fz * al + rz * o, fx * b.v * 0.35 + (Math.random() - 0.5) * 1.5, 2 + Math.random() * (2 + b.v * 0.15), fz * b.v * 0.35 + (Math.random() - 0.5) * 1.5);
+          if (Math.random() < 0.1) add(X + fx * al + rx * o, y, Z + fz * al + rz * o, fx * b.v * 0.3, 1.5, fz * b.v * 0.3, true);
+        });
       }
     }
+  }
+
+  /** Sources de sillage : les bateaux de la course et le trafic du décor. */
+  private wakeSrcs(): WakeSrc[] {
+    const out: WakeSrc[] = [];
+    for (const [id, r] of this.boats3) {
+      if (!r.used) continue;
+      const b = this.lastBoats.get(id); if (!b) continue;
+      const G = r.geo, arm = G.multiArm;
+      out.push({ trail: r.trail, x: b.x, z: b.y, h: b.h, v: b.knock > 0 ? b.v * 0.3 : b.v, L: G.L, B: arm ? b.cls.beam * 0.35 : b.cls.beam, fly: r.fly, foils: arm ? [-arm * 0.95, arm * 0.95, 0] : [-1, 1], k: arm ? 0.8 : 1 });
+    }
+    return out.concat(this.decor.wakeSrcs());
   }
 
   /** Caméra de test (gros plans). */
@@ -890,6 +1010,11 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
   render(g: Game, boats: Boat[], me: Boat, dt: number, rt: number, view: 'pov' | 'chase' | 'tv'): void {
     this.raceT = g.t;
     this.rt = rt; this.amp = g.waveAmp;
+    {
+      const wd = me.h - me.twa, ca = clamp((me.tws - 6) / 16, 0, 1.4) * (0.45 + 0.55 * Math.min(1.3, this.amp));
+      this.chopA += (ca - this.chopA) * Math.min(1, dt * 0.2); this.chopC = Math.cos(wd); this.chopS = Math.sin(wd);
+      this.wU.cA.value = this.chopA; (this.wU.crot.value as T.Vector2).set(this.chopC, this.chopS);
+    }
     (this.wU.rot.value as T.Vector2).set(SWELL.c, SWELL.s);
     this.wU.chop.value = clamp(0.35 + me.tws / 16, 0.35, 2.2);
     if (g.venue.id !== this.venueId) this.setVenue(g);
@@ -898,6 +1023,8 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const tm = rt, pov = view === 'pov' && !g.demo, cam = this.cam, look = this.look;
     for (const r of this.boats3.values()) r.used = false;
     let meR: Rec | null = null;
+    { const wd = me.h - me.twa, ws = me.tws * 0.514444; this.wind.x = -Math.sin(wd) * ws; this.wind.z = Math.cos(wd) * ws; }
+    this.lastBoats.clear(); for (const b of boats) this.lastBoats.set(b.id, b);
     boats.forEach((b, i) => {
       let r = this.boats3.get(b.id);
       if (!r || r.name !== b.name || r.cls !== b.cls.id || r.col !== b.col) { if (r) this.scene.remove(r.yaw); r = this.mkBoat(b, String(7 + i * 13)); this.boats3.set(b.id, r); }
@@ -914,18 +1041,26 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       for (const o of [...this.marks3, this.pin3]) { const fl = o.userData.flash as T.Sprite | undefined; if (fl) fl.visible = ((tm + o.position.x * 0.01) % 2.5) < 0.35; }
     } else for (const o of [...this.marks3, this.pin3]) { const fl = o.userData.flash as T.Sprite | undefined; if (fl) fl.visible = false; }
     this.decor.setNight(this.night, tm);
-    // sillage
-    const wake = this.wake; let n = 0;
-    for (const b of boats) for (const w of b.wake) {
-      if (n >= wake.n) break;
-      wake.pos[n * 3] = w.x; wake.pos[n * 3 + 1] = 0.15 + this.wh(w.x, w.y) * 0.8; wake.pos[n * 3 + 2] = w.y; wake.age[n] = w.t; n++;
-    }
-    wake.g.setDrawRange(0, n); wake.g.attributes.position.needsUpdate = true; wake.g.attributes.age.needsUpdate = true;
     const drops = this.drops, spray = this.spray;
+    // gouttes : gravité et un peu de vent ; la brume flotte et part avec le vent
+    const dk = Math.min(1, dt * 0.9), mk = Math.min(1, dt * 1.8);
     for (let i = drops.length - 1; i >= 0; i--) {
-      const d = drops[i]; d.a += dt; d.vy -= 9.8 * dt; d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
-      if (d.a > 1.2 || d.y < this.wh(d.x, d.z) - 0.3) drops.splice(i, 1);
+      const d = drops[i]; d.a += dt; d.vy -= 9.8 * dt;
+      if (d.wx != null) { d.vx += (d.wx - d.vx) * dk; d.vz += (d.wz! - d.vz) * dk; }
+      d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+      if (d.a > 1.6 || d.y < this.wh(d.x, d.z) - 0.3) { drops[i] = drops[drops.length - 1]; drops.pop(); }
     }
+    const mists = this.mists, mist = this.mist;
+    for (let i = mists.length - 1; i >= 0; i--) {
+      const d = mists[i]; d.a += dt; d.vy -= 1.2 * dt;
+      d.vx += ((d.wx ?? 0) - d.vx) * mk; d.vz += ((d.wz ?? 0) - d.vz) * mk; d.vy *= 1 - mk * 0.5;
+      d.x += d.vx * dt; d.y += d.vy * dt; d.z += d.vz * dt;
+      if (d.a > 2.6) { mists[i] = mists[mists.length - 1]; mists.pop(); }
+    }
+    mists.forEach((d, i) => { mist.pos[i * 3] = d.x; mist.pos[i * 3 + 1] = d.y; mist.pos[i * 3 + 2] = d.z; mist.age[i] = d.a; });
+    mist.g.setDrawRange(0, mists.length); mist.g.attributes.position.needsUpdate = true; mist.g.attributes.age.needsUpdate = true;
+    // sillages, vagues d'étrave et écume des coques, peints dans la carte que lit la mer
+    this.wakeMap.draw(this.wakeSrcs(), me.x, me.y, tm);
     drops.forEach((d, i) => { spray.pos[i * 3] = d.x; spray.pos[i * 3 + 1] = d.y; spray.pos[i * 3 + 2] = d.z; spray.age[i] = d.a; });
     spray.g.setDrawRange(0, drops.length); spray.g.attributes.position.needsUpdate = true; spray.g.attributes.age.needsUpdate = true;
     // tremblement : vitesse + coups de mer

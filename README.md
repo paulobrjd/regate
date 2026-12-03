@@ -49,6 +49,14 @@ En développement (`npm run dev`), lance aussi `npm run serveur` dans un autre t
 Météo au choix, dont **Variable** (le vent forcit et mollit, des grains passent avec rafales et pluie), et ciel au choix :
 soleil, nuageux, pluie, brume, coucher de soleil, **nuit** (feux de navigation, phares, étoiles).
 
+La mer réagit aux bateaux : sillage turbulent qui s'élargit et s'efface, vagues d'étrave en V (sillage de Kelvin),
+écume le long de la coque, traînées des foils quand ça vole, clapot levé par le vent. Le bateau a de l'inertie :
+il monte sur la vague, décolle de la crête et retombe en tapant (gerbe d'eau, embruns emportés par le vent).
+
+Autour de la régate, le plan d'eau vit : voiliers de croisière qui tirent leurs bords (spi au portant), vedettes,
+chalutier suivi de ses mouettes, ferry au loin, kitesurfeurs le long des plages, baleine qui souffle et sonde,
+fous de Bassan qui plongent, dauphins, rochers où la houle brise, bouées cardinales et casiers de pêcheurs.
+
 ## Replays
 
 À l'arrivée, **Revoir la course** : barre de temps, vitesses ×0,5 à ×16, choix du bateau suivi ou caméra automatique,
