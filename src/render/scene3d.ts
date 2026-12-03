@@ -1,6 +1,7 @@
 // Rendu 3D (Three.js) à l'échelle réelle (1 unité = 1 m) : mer de Gerstner jusqu'à l'horizon, ciel, îles,
 // bouées, bateaux (monotype côtier et son équipage de quatre, ou IMOCA et son skipper), voiles vivantes, cordages.
 import * as T from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { D, TAU, clamp, norm } from '../util/math';
 import { WV, waveH, SWELL } from '../physics/waves';
 import { ISLANDS, shoreR, islandHeight } from '../physics/world';
@@ -20,10 +21,16 @@ import { Rope, braidTex } from './rope';
 import { Decor } from './decor';
 import { WakeMap, Trail, type WakeSrc } from './wakefx';
 import { cotMainTex, cotHeadTex } from './sails';
-import { Skipper } from './skipper';
+import { Skipper, setManLod } from './skipper';
 import { raceMark, lineTower, FloatLine, palette } from './marks';
 
 const NU = 20, NV = 32;
+/** Nombre de coques dont l'empreinte masque la mer (les plus proches de la caméra). */
+const NH = 24;
+/** Distances (m) : en deçà, marins en détail ; au-delà de MAN_FAR, plus de marins (moins de 8 pixels de haut). */
+const MAN_NEAR = 45, MAN_FAR = 220;
+/** Au-delà, l'accastillage (winchs, poulies, filières…) n'est plus dessiné. */
+const SMALL_FAR = 110, MID_FAR = 260;
 /** Clapot de vent (rendu seulement) : [amplitude, direction x, direction z, nombre d'onde, cambrure]. */
 const CHOP: [number, number, number, number, number][] = [[0.15, 0.25, 0.97, 0.42, 0.1], [0.1, -0.5, 0.87, 0.7, 0.09], [0.055, 0.7, 0.7, 1.15, 0.07]];
 
@@ -56,10 +63,44 @@ interface Rec {
   sail: { boom: number; boomV: number; luffM: number; luffH: number; breath: number; side: number };
   lb: T.Sprite; name: string; heel: number; used: boolean; sideS?: number; prevS?: number; headId: string;
   /** Trace dans l'eau (carte d'écume) et tenue à la mer : pilonnement, tangage, roulis sur ressorts amortis. */
-  trail: Trail; flyP?: number; dyn: { y: number; vy: number; p: number; vp: number; ro: number; vro: number; slam: number } | null; fly: number;
+  trail: Trail; flyP?: number;
+  /** Petites pièces (masquées de loin) et celles qu'on a masquées. */
+  smalls?: T.Mesh[]; mids?: T.Mesh[]; smallHidden?: T.Mesh[] | null; lodLv?: number; foot: { hl: number; hb: number; um: number; arm: number; amaHb: number }; dyn: { y: number; vy: number; p: number; vp: number; ro: number; vro: number; slam: number } | null; fly: number;
 }
 interface Drop { x: number; y: number; z: number; vx: number; vy: number; vz: number; a: number; wx?: number; wz?: number }
 export interface Look { yaw: number; pitch: number; idle: number }
+
+/**
+ * Fusionne les maillages fixes posés directement sur le pont, par matériau et par classe de taille :
+ * un IMOCA passe d'une centaine d'appels de dessin à une trentaine. Les pièces animées (`keep`) restent à part.
+ */
+function mergeStatic(roll: T.Group, keep: Set<T.Object3D>): void {
+  const by = new Map<string, { m: T.Material; cls: number; cast: boolean; rec: boolean; list: T.BufferGeometry[]; src: T.Mesh[] }>();
+  for (const o of roll.children) {
+    const m = o as T.Mesh;
+    if (!m.isMesh || keep.has(m) || !m.visible || Array.isArray(m.material) || m.children.length || (m as unknown as T.InstancedMesh).isInstancedMesh) continue;
+    m.updateMatrix();
+    const g = (m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone()).applyMatrix4(m.matrix);
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    const rad = m.geometry.boundingSphere!.radius * Math.max(m.scale.x, m.scale.y, m.scale.z), cls = rad < 0.45 ? 1 : rad < 1.6 ? 2 : 0;
+    const key = m.material.uuid + '|' + cls + '|' + Object.keys(g.attributes).sort().join(',') + '|' + m.castShadow + m.receiveShadow;
+    let e = by.get(key); if (!e) by.set(key, e = { m: m.material, cls, cast: m.castShadow, rec: m.receiveShadow, list: [], src: [] });
+    e.list.push(g); e.src.push(m);
+  }
+  for (const e of by.values()) {
+    if (e.src.length < 2) continue;
+    const geo = mergeGeometries(e.list, false); if (!geo) continue;
+    for (const m of e.src) roll.remove(m);
+    const mm = new T.Mesh(geo, e.m); mm.castShadow = e.cast; mm.receiveShadow = e.rec; mm.userData.lodCls = e.cls; roll.add(mm);
+  }
+}
+
+/** Empreinte de coque d'après la géométrie : demi-longueur, demi-largeur au maître-bau et sa position (1 = étrave). */
+function footOf(G: Geo): { hl: number; hb: number; um: number; arm: number; amaHb: number } {
+  let mx = 0, tm = 0.6;
+  for (let t = 0; t <= 1; t += 0.02) { const w = G.HW(t); if (w > mx) { mx = w; tm = t; } }
+  return { hl: G.L / 2, hb: mx * 0.96, um: 1 - 2 * tm, arm: G.multiArm ?? 0, amaHb: G.multiArm ? 0.92 : 0 };
+}
 
 export class Scene3D {
   private ren: T.WebGLRenderer;
@@ -86,7 +127,7 @@ export class Scene3D {
   /** Embruns fins (brume) emportés par le vent. */
   private mist!: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
   private mists: Drop[] = [];
-  private lastBoats = new Map<number, Boat>();
+  private lastBoats = new Map<number, Boat>(); private wkTick = 0;
   private wind = { x: 0, z: 0 };
   private spray: { g: T.BufferGeometry; pos: Float32Array; age: Float32Array; n: number };
   /** Écume posée sur l'eau autour du bateau : immobile dans le monde, elle défile et fait sentir la vitesse. */
@@ -203,14 +244,21 @@ export class Scene3D {
       const Q = st / (k * A), w = Math.sqrt(9.8 * k);
       return `{vec2 d=Rc*vec2(${f(dx)},${f(dz)});float ph=${f(k)}*dot(d,p0)-t*${f(w)};float c=cos(ph),s=sin(ph);P.x+=ac*${f(Q * A)}*d.x*c;P.z+=ac*${f(Q * A)}*d.y*c;P.y+=ac*${f(A)}*s;N.x-=ac*${f(k * A)}*d.x*c;N.z-=ac*${f(k * A)}*d.y*c;N.y-=ac*${f(st)}*s;J-=ac*${f(st)}*s;}`;
     }).join('');
-    this.wU = { rot: { value: new T.Vector2(1, 0) }, chop: { value: 1 }, amp: { value: 1 }, t: { value: 0 }, off: { value: new T.Vector2() }, sun: { value: sunDir }, gT: { value: this.gTex }, gC: { value: new T.Vector2() }, gS: { value: this.gS }, fogC: { value: FOG }, isl: { value: Array.from({ length: 16 }, () => new T.Vector4(1e7, 1e7, 1, 0)) }, nIsl: { value: 0 }, deepC: { value: new T.Vector3(0.02, 0.17, 0.28) }, skyLo: { value: new T.Vector3(0.76, 0.86, 0.92) }, skyHi: { value: new T.Vector3(0.3, 0.53, 0.78) }, wkT: { value: this.wakeMap.tex }, crot: { value: new T.Vector2(1, 0) }, cA: { value: 0 }, wkC: { value: this.wakeMap.center }, wkS: { value: this.wakeMap.span } };
+    this.wU = { rot: { value: new T.Vector2(1, 0) }, chop: { value: 1 }, amp: { value: 1 }, t: { value: 0 }, off: { value: new T.Vector2() }, sun: { value: sunDir }, gT: { value: this.gTex }, gC: { value: new T.Vector2() }, gS: { value: this.gS }, fogC: { value: FOG }, isl: { value: Array.from({ length: 16 }, () => new T.Vector4(1e7, 1e7, 1, 0)) }, nIsl: { value: 0 }, deepC: { value: new T.Vector3(0.02, 0.17, 0.28) }, skyLo: { value: new T.Vector3(0.76, 0.86, 0.92) }, skyHi: { value: new T.Vector3(0.3, 0.53, 0.78) }, wkT: { value: this.wakeMap.tex }, crot: { value: new T.Vector2(1, 0) }, cA: { value: 0 }, hA: { value: Array.from({ length: NH }, () => new T.Vector4()) }, hB: { value: Array.from({ length: NH }, () => new T.Vector4()) }, hC: { value: Array.from({ length: NH }, () => new T.Vector4()) }, nH: { value: 0 }, wkC: { value: this.wakeMap.center }, wkS: { value: this.wakeMap.span } };
     const water = new T.Mesh(this.radialGrid(150, 256, 12000), new T.ShaderMaterial({
       uniforms: this.wU,
       vertexShader: 'uniform float t,amp,wkS,cA;uniform vec2 off,rot,wkC,crot;uniform sampler2D wkT;varying vec3 vW;varying vec3 vN;varying float vJ;void main(){mat2 Rw=mat2(rot.x,rot.y,-rot.y,rot.x);vec2 p0=position.xz+off;float a=amp*(1.-smoothstep(900.,2600.,length(position.xz)));mat2 Rc=mat2(crot.x,crot.y,-crot.y,crot.x);float ac=cA*(1.-smoothstep(160.,700.,length(position.xz)));vec3 P=vec3(p0.x,0.,p0.y);vec3 N=vec3(0.,1.,0.);float J=1.;' + waves + 'vec2 wq=(P.xz-wkC)/wkS+.5;if(wq.x>0.&&wq.x<1.&&wq.y>0.&&wq.y<1.)P.y+=texture2D(wkT,wq).b*.3;vN=normalize(N);vJ=J;vW=P;gl_Position=projectionMatrix*viewMatrix*vec4(P,1.);}',
-      fragmentShader: `uniform vec3 sun,fogC;uniform float t,gS,chop,wkS;uniform vec2 wkC;uniform sampler2D wkT;uniform sampler2D gT;uniform vec2 gC;uniform vec4 isl[16];uniform int nIsl;uniform vec3 deepC,skyLo,skyHi;varying vec3 vW,vN;varying float vJ;
+      fragmentShader: `uniform vec3 sun,fogC;uniform float t,gS,chop,wkS;uniform vec2 wkC;uniform sampler2D wkT;uniform vec4 hA[${NH}],hB[${NH}],hC[${NH}];uniform int nH;uniform sampler2D gT;uniform vec2 gC;uniform vec4 isl[16];uniform int nIsl;uniform vec3 deepC,skyLo,skyHi;varying vec3 vW,vN;varying float vJ;
 float hs(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
 float vn(vec2 p){vec2 i=floor(p),q=fract(p);q=q*q*(3.-2.*q);return mix(mix(hs(i),hs(i+vec2(1.,0.)),q.x),mix(hs(i+vec2(0.,1.)),hs(i+vec2(1.,1.)),q.x),q.y);}
-void main(){float d=length(cameraPosition.xz-vW.xz);float fd=1.-smoothstep(40.,500.,d);
+// empreinte d'une coque (al : vers l'avant, la : en travers) ; la mer n'est jamais dessinée dedans
+bool hullIn(float al,float la,float hl,float hb,float um,float wsc){float u=al/hl;if(abs(u)>1.||hb<=0.)return false;
+float w=u>um?hb*pow(max(0.,1.-pow((u-um)/(1.-um),2.)),.45):hb*(1.-.12*pow((um-u)/(1.+um),2.));if(la<0.)w*=wsc;return abs(la)<w;}
+void main(){
+for(int i=0;i<${NH};i++){if(i>=nH)break;vec4 A=hA[i],B=hB[i],C=hC[i];vec2 q=vW.xz-A.xy;if(dot(q,q)>B.y*B.y+C.x*C.x+400.)continue;
+float al=dot(q,vec2(A.w,-A.z))-B.x,la=dot(q,A.zw)*C.w;
+if(hullIn(al,la,B.y,B.z,B.w,C.z))discard;if(C.x>0.&&hullIn(al,la-C.x,B.y*.92,C.y,-.1,1.))discard;}
+float d=length(cameraPosition.xz-vW.xz);float fd=1.-smoothstep(40.,500.,d);
 vec2 uv=(vW.xz-gC)/gS+.5;float g=texture2D(gT,uv).r*(1.-smoothstep(1500.,2000.,d));float r=(chop+g*2.)*fd;
 vec3 n=normalize(vN+r*vec3(sin(vW.x*1.7+t*2.1)*.03+sin(vW.z*3.1-vW.x*.7-t*2.9)*.022+(vn(vW.xz*1.3+t*.6)-.5)*.07,0.,cos(vW.z*1.9+t*1.6)*.03+sin(vW.x*2.7+vW.z*1.3+t*3.3)*.018+(vn(vW.zx*1.1-t*.5)-.5)*.07));
 vec2 wq=(vW.xz-wkC)/wkS+.5;vec3 wk=vec3(0.);
@@ -473,12 +521,16 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     // anneau inox au point d'écoute (où s'attachent les écoutes)
     const ring = cot ? new T.Mesh(new T.TorusGeometry(0.035, 0.011, 6, 12), new T.MeshStandardMaterial({ color: '#c9ced3', roughness: 0.25, metalness: 0.9 })) : null;
     if (ring) roll.add(ring);
+    // pièces fixes du pont fusionnées par matériau (et par taille, pour pouvoir masquer les petites de loin)
+    { const keep = new Set<T.Object3D>([hmesh, navG]); if (ring) keep.add(ring); if (skipper) keep.add(skipper.root); if (crew) for (const m of crew.men) keep.add(m.sk.root);
+      const walk = (v: unknown, d: number) => { if (v instanceof T.Object3D) keep.add(v); else if (Array.isArray(v)) v.forEach(x => walk(x, d)); else if (v && typeof v === 'object' && d < 2) Object.values(v).forEach(x => walk(x, d + 1)); };
+      walk(parts, 0); mergeStatic(roll, keep); }
     this.scene.add(yaw);
     // cordages : écoutes, grand-écoute, tours sur les winchs (mis à jour à chaque image)
     const RN = 400, ropePos = new Float32Array(RN * 6), ropeCol = new Float32Array(RN * 6);
     const rg = new T.BufferGeometry(); rg.setAttribute('position', new T.BufferAttribute(ropePos, 3)); rg.setAttribute('color', new T.BufferAttribute(ropeCol, 3));
     const ropes = new T.LineSegments(rg, new T.LineBasicMaterial({ vertexColors: true })); ropes.frustumCulled = false; roll.add(ropes);
-    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '', trail: new Trail(), dyn: null, fly: 0,
+    return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '', trail: new Trail(), dyn: null, fly: 0, foot: footOf(geo),
       car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -(geo.sk?.helmX ?? 1.55), t: geo.sk?.helmT ?? 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
   }
 
@@ -688,6 +740,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const camD = isMe ? 0 : Math.hypot(this.cam.position.x - X, this.cam.position.z - Z);
     r.lod = ((r.lod ?? 0) + 1) % 3;
     const heavy = camD < 300 || r.lod === 0;
+    this.smallLod(r, isMe ? 0 : camD > MID_FAR ? 2 : camD > SMALL_FAR ? 1 : 0);
     if (heavy) this.setMain(r.mg, G, sl.side * clamp(Math.abs(sl.boom) * 6, 0.15, 1), reefH * (0.6 + 0.4 * b.mainPow), camber, sl.luffM, tm + X, b.aws);
     const head = b.cls.heads[b.head], hd = headAngle(head, b.headSheet);
     const hT = b.knock > 0 || aa < head.awaMin ? 1 : Math.max(clamp((hd + 4 - aa) / 10, 0, 1), 1 - b.headPow);
@@ -707,11 +760,13 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     r.car.position.x = clamp(b.trav, -1, 1) * ss * G.HW(G.TRAV_T) * 0.6;
     r.tiller.rotation.y = b.rud * 0.8;
     if (r.skipper) {
-      r.skipper.root.visible = !(isMe && pov) && camD < 700;
+      r.skipper.root.visible = !(isMe && pov) && camD < MAN_FAR;
+      setManLod(r.skipper.root, isMe || camD < MAN_NEAR ? 0 : 1);
       if (r.skipper.root.visible && (camD < 150 || heavy)) this.animSkipper(r, b, camD < 150 ? dt : dt * 3, tack);
     }
     if (r.crew) {
-      r.crew.visible = camD < 600;
+      r.crew.visible = camD < MAN_FAR;
+      if (r.crew.visible) for (const m of r.crew.men) setManLod(m.sk.root, isMe || camD < MAN_NEAR ? 0 : 1);
       r.crew.rt = this.raceT;
       if (r.crew.visible && (camD < 150 || heavy)) r.crew.update(b, r, r.heel, r.roll.rotation.x, camD < 150 ? dt : dt * 3, tm);
       r.crew.men[0].sk.root.visible = r.crew.visible && !(isMe && pov); // en vue cockpit, on est le barreur
@@ -773,6 +828,71 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
         });
       }
     }
+  }
+
+  /** De loin, on ne dessine plus les petites pièces du bateau : des dizaines d'appels de dessin en moins par bateau. */
+  private smallLod(r: Rec, lv: number): void {
+    if (!r.smalls) {
+      const skip = new Set<T.Object3D>();
+      const mark = (o: T.Object3D | null | undefined) => o?.traverse(q => skip.add(q));
+      mark(r.skipper?.root); if (r.crew) for (const m of r.crew.men) mark(m.sk.root);
+      skip.add(r.hmesh); r.smalls = []; r.mids = [];
+      r.yaw.traverse(o => {
+        const m = o as T.Mesh; if (!m.isMesh || skip.has(m) || m.geometry === r.mg || m.geometry === r.hg) return;
+        if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+        const sc = Math.max(m.scale.x, m.scale.y, m.scale.z);
+        const rad = m.geometry.boundingSphere!.radius * sc, cls = m.userData.lodCls as number | undefined;
+        if (cls === 1 || (cls == null && rad < 0.45)) r.smalls!.push(m); else if (cls === 2 || (cls == null && rad < 1.6)) r.mids!.push(m);
+      });
+    }
+    if ((r.lodLv ?? 0) === lv) return;
+    if (r.smallHidden) { for (const m of r.smallHidden) m.visible = true; r.smallHidden = null; }
+    if (lv > 0) { r.smallHidden = (lv > 1 ? r.smalls.concat(r.mids!) : r.smalls).filter(m => m.visible); for (const m of r.smallHidden) m.visible = false; }
+    r.lodLv = lv;
+  }
+
+  /** Résolution adaptative : si les images ralentissent, on baisse la définition (et on la remonte quand ça va). */
+  private pr = { cur: 0, max: 0, ema: 1 / 60, t: 0, good: 0, last: 0 };
+  private adapt(): void {
+    const P = this.pr, now = performance.now(), dt = P.last ? (now - P.last) / 1000 : 0; P.last = now;
+    if (!P.max) { P.max = Math.min(window.devicePixelRatio || 1, 1.5); P.cur = P.max; }
+    if (dt <= 0 || dt > 0.25) return; // onglet en arrière-plan, chargement : on ignore
+    P.ema += (dt - P.ema) * 0.05; P.t += dt;
+    if (P.t < 1.5) return;
+    P.t = 0;
+    if (P.ema > 1 / 48 && P.cur > 0.6) { P.cur = Math.max(0.6, P.cur - (P.cur > 1 ? 0.25 : 0.15)); P.good = 0; this.ren.setPixelRatio(P.cur); }
+    else if (P.ema < 1 / 57 && P.cur < P.max) { if (++P.good >= 4) { P.cur = Math.min(P.max, P.cur + 0.15); P.good = 0; this.ren.setPixelRatio(P.cur); } }
+    else P.good = 0;
+  }
+
+  /** Empreintes des coques les plus proches de la caméra : la mer ne passe plus à travers les ponts. */
+  private hullMask(cam: T.Camera): void {
+    const L: { d: number; x: number; z: number; h: number; hl: number; hb: number; um: number; arm: number; amaHb: number; wsc: number; side: number }[] = [];
+    const cx = cam.position.x, cz = cam.position.z;
+    for (const [id, r] of this.boats3) {
+      if (!r.used) continue;
+      const b = this.lastBoats.get(id); if (!b) continue;
+      const f = r.foot, lee = b.twa >= 0 ? 1 : -1, fly = r.fly;
+      if (f.arm) {
+        // multicoque : seul le flotteur sous le vent est dans l'eau ; plus rien quand ça vole
+        if (fly > 0.5) continue;
+        L.push({ d: Math.hypot(b.x - cx, b.y - cz), x: b.x, z: b.y, h: b.h, hl: f.hl, hb: fly > 0.2 ? 0 : f.hb, um: f.um, arm: f.arm, amaHb: f.amaHb, wsc: 1, side: lee });
+      } else {
+        // monocoque gîté : le bouchain au vent sort de l'eau, on resserre l'empreinte de ce côté
+        L.push({ d: Math.hypot(b.x - cx, b.y - cz), x: b.x, z: b.y, h: b.h, hl: f.hl, hb: f.hb, um: f.um, arm: 0, amaHb: 0, wsc: clamp(1 - Math.abs(r.heel) * 1.4, 0.35, 1), side: lee });
+      }
+    }
+    for (const s of this.decor.hulls()) L.push({ d: Math.hypot(s.x - cx, s.z - cz), x: s.x, z: s.z, h: s.h, hl: s.L / 2, hb: s.B / 2 * 0.92, um: -0.15, arm: 0, amaHb: 0, wsc: 1, side: 1 });
+    L.sort((a, b) => a.d - b.d);
+    const A = this.wU.hA.value as T.Vector4[], B = this.wU.hB.value as T.Vector4[], C = this.wU.hC.value as T.Vector4[];
+    let n = 0;
+    for (const o of L) {
+      if (n >= NH || o.d > 400) break;
+      A[n].set(o.x, o.z, Math.cos(o.h), Math.sin(o.h)); B[n].set(0, o.hl, o.hb, o.um);
+      // la = travers * side : côté positif = sous le vent ; wsc resserre le côté au vent
+      C[n].set(o.arm, o.amaHb, o.wsc, o.side); n++;
+    }
+    this.wU.nH.value = n;
   }
 
   /** Sources de sillage : les bateaux de la course et le trafic du décor. */
@@ -1008,7 +1128,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
   }
 
   render(g: Game, boats: Boat[], me: Boat, dt: number, rt: number, view: 'pov' | 'chase' | 'tv'): void {
-    this.raceT = g.t;
+    this.raceT = g.t; this.adapt();
     this.rt = rt; this.amp = g.waveAmp;
     {
       const wd = me.h - me.twa, ca = clamp((me.tws - 6) / 16, 0, 1.4) * (0.45 + 0.55 * Math.min(1.3, this.amp));
@@ -1060,7 +1180,9 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     mists.forEach((d, i) => { mist.pos[i * 3] = d.x; mist.pos[i * 3 + 1] = d.y; mist.pos[i * 3 + 2] = d.z; mist.age[i] = d.a; });
     mist.g.setDrawRange(0, mists.length); mist.g.attributes.position.needsUpdate = true; mist.g.attributes.age.needsUpdate = true;
     // sillages, vagues d'étrave et écume des coques, peints dans la carte que lit la mer
-    this.wakeMap.draw(this.wakeSrcs(), me.x, me.y, tm);
+    // carte d'écume : redessinée et envoyée au GPU une image sur deux (l'écume bouge lentement)
+    if ((this.wkTick = (this.wkTick + 1) % 2) === 0 || this.wkTick < 0) this.wakeMap.draw(this.wakeSrcs(), me.x, me.y, tm);
+    this.hullMask(cam);
     drops.forEach((d, i) => { spray.pos[i * 3] = d.x; spray.pos[i * 3 + 1] = d.y; spray.pos[i * 3 + 2] = d.z; spray.age[i] = d.a; });
     spray.g.setDrawRange(0, drops.length); spray.g.attributes.position.needsUpdate = true; spray.g.attributes.age.needsUpdate = true;
     // tremblement : vitesse + coups de mer

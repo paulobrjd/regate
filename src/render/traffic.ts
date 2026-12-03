@@ -7,6 +7,32 @@ import type { Game } from '../game/game';
 import type { Venue } from '../game/venue';
 import type { Boat } from '../physics/boat';
 import { Trail, type WakeSrc } from './wakefx';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+const flatM = new Map<number, T.MeshStandardMaterial>();
+/**
+ * Fusionne les maillages fixes d'un groupe en un seul (couleurs par sommet) : un appel de dessin au lieu de dix.
+ * Les objets de `keep` (pièces animées) restent à part.
+ */
+function flatten(g: T.Object3D, keep: T.Object3D[] = []): void {
+  g.updateMatrixWorld(true);
+  const inv = new T.Matrix4().copy(g.matrixWorld).invert(), list: T.BufferGeometry[] = [], drop: T.Mesh[] = [];
+  const skip = new Set<T.Object3D>(); for (const k of keep) k.traverse(o => skip.add(o));
+  g.traverse(o => {
+    const m = o as T.Mesh; if (!m.isMesh || skip.has(m) || (m as unknown as T.InstancedMesh).isInstancedMesh) return;
+    const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
+    for (const k of Object.keys(src.attributes)) if (k !== 'position' && k !== 'normal') src.deleteAttribute(k);
+    src.applyMatrix4(new T.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+    const c = ((m.material as T.MeshStandardMaterial).color ?? new T.Color('#fff')), n = src.attributes.position.count, col = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
+    src.setAttribute('color', new T.BufferAttribute(col, 3)); list.push(src); drop.push(m);
+  });
+  if (list.length < 2) return;
+  for (const m of drop) m.parent?.remove(m);
+  const geo = mergeGeometries(list, false); if (!geo) return;
+  const r = 0.5, mat = flatM.get(r) ?? (flatM.set(r, new T.MeshStandardMaterial({ vertexColors: true, roughness: r })).get(r)!);
+  g.add(new T.Mesh(geo, mat));
+}
 
 const std = (color: string, rough = 0.7, metal = 0) => new T.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
 const D = Math.PI / 180;
@@ -111,6 +137,7 @@ export class Traffic {
     const jib = new T.Mesh(sailGeo(L * 0.42, H * 0.8, 0.12), sailM); jib.position.set(0, 0.9 * sz, -L * 0.48); hull.add(jib);
     const spiC = ['#e63946', '#1d6fd1', '#f4a261', '#2a9d8f', '#ffd23f', '#7b2cbf'][i % 6];
     const spi = new T.Mesh(sailGeo(L * 0.6, H * 0.85, 0.35, 0.5), new T.MeshStandardMaterial({ color: spiC, roughness: 0.7, side: T.DoubleSide })); spi.position.set(0, 1 * sz, -L * 0.62); spi.visible = false; hull.add(spi);
+    flatten(hull, [boom, jib, spi]); flatten(boom);
     this.scene.add(g);
     const y: Yacht = { g, hull, x: 0, z: 0, h: 0, v: 0, trail: new Trail(0.4, 28), L, B, k: 0.7, twa: (rng() < 0.5 ? -1 : 1) * (55 + rng() * 100) * D, tackT: 30 + rng() * 120, boom, jib, spi, heel: 0, sz };
     this.spawn(y, 0, -1500, 350, 2600, rng);
@@ -131,6 +158,7 @@ export class Traffic {
       const win = new T.Mesh(new T.BoxGeometry(B * 0.82, 0.55, L * 0.38), std('#0f1d27', 0.05)); win.position.set(0, 1.9, -0.6); hull.add(win);
       const fly = new T.Mesh(new T.BoxGeometry(B * 0.7, 0.1, L * 0.3), std('#1f2d3a', 0.5)); fly.position.set(0, 2.9, -0.4); hull.add(fly);
     }
+    flatten(hull);
     this.scene.add(g);
     const m: Motor = { g, hull, x: 0, z: 0, h: rng() * TAU, v: 0, trail: new Trail(0.3, 24), L, B, k: 1.7, tx: 0, tz: 0, vmax: big ? 11 : 13 + rng() * 5 };
     this.spawn(m, 0, -1200, 500, 2500, rng); m.tx = m.x; m.tz = m.z;
@@ -148,6 +176,7 @@ export class Traffic {
     const mast = new T.Mesh(new T.CylinderGeometry(0.12, 0.15, 9, 6), std('#dfe3e6', 0.5)); mast.position.set(0, 6, -4.5); hull.add(mast);
     for (const sx of [-1, 1]) { const tan = new T.Mesh(new T.CylinderGeometry(0.08, 0.1, 10, 5), std('#c9ced3', 0.5)); tan.position.set(sx * 4.5, 5, -1); tan.rotation.z = sx * 0.9; hull.add(tan); }
     const drum = new T.Mesh(new T.CylinderGeometry(0.9, 0.9, 3.5, 12), std('#2e7d32', 0.8)); drum.rotation.z = Math.PI / 2; drum.position.set(0, 2.2, 8.5); hull.add(drum);
+    flatten(hull);
     this.scene.add(g);
     // nuée de mouettes qui suit le chalutier
     const white = std('#f5f6f6', 0.8), grey = std('#8f989d', 0.8), wing = new T.BoxGeometry(0.9, 0.04, 0.3); wing.translate(0.45, 0, 0);
@@ -171,6 +200,7 @@ export class Traffic {
     }
     for (const sx of [-1, 1]) { const f = new T.Mesh(new T.BoxGeometry(2.4, 6, 4.5), std('#1f4fa3', 0.5)); f.position.set(sx * 3.2, 17.5, 22); hull.add(f); const top = new T.Mesh(new T.BoxGeometry(2.5, 1.2, 4.6), std('#c0392b', 0.5)); top.position.set(sx * 3.2, 21, 22); hull.add(top); }
     const bridge = new T.Mesh(new T.BoxGeometry(B * 1.05, 2.4, 4), std('#ffffff', 0.4)); bridge.position.set(0, 15.5, -8); hull.add(bridge);
+    flatten(hull);
     this.scene.add(g);
     return { g, hull, x: 0, z: 0, h: 0, v: 9, trail: new Trail(0.6, 40), L, B, k: 1.5 };
   }
@@ -188,6 +218,7 @@ export class Traffic {
     canopy.rotation.z = Math.PI * 0.075; canopy.scale.set(1, 1, 0.35); kite.add(canopy);
     const lg = new T.BufferGeometry(); lg.setAttribute('position', new T.Float32BufferAttribute(new Float32Array(12), 3));
     const lines = new T.LineSegments(lg, new T.LineBasicMaterial({ color: '#2b2b2b', transparent: true, opacity: 0.6 })); lines.frustumCulled = false; this.scene.add(lines);
+    flatten(hull);
     this.scene.add(g);
     return { g, hull, kite, lines, x: 0, z: 0, h: 0, v: 9, trail: new Trail(0.3, 14), L: 1.6, B: 0.6, k: 0.9, jump: 0, dir: 1, ax: 0, az: 0, bx: 0, bz: 0, jy: 0 };
   }
@@ -247,7 +278,7 @@ export class Traffic {
         this.reefs.push({ x: cx, z: cz, r: 12, t: rng() * 5 });
       }
     }
-    const geo = new T.DodecahedronGeometry(1, 1);
+    const geo = new T.DodecahedronGeometry(1, 0);
     { const p = geo.attributes.position as T.BufferAttribute, r2 = makeRng(5); for (let i = 0; i < p.count; i++) { const k = 0.8 + r2() * 0.35; p.setXYZ(i, p.getX(i) * k, p.getY(i) * k * 0.75, p.getZ(i) * k); } geo.computeVertexNormals(); }
     const M = new T.InstancedMesh(geo, std('#ffffff', 0.95), list.length), c = new T.Color();
     list.forEach((o, i) => {
@@ -273,7 +304,7 @@ export class Traffic {
         const p2 = new T.Mesh(new T.CylinderGeometry(0.4, 0.55, 2.6, 12), kind[0] > 0 ? yel : blk); p2.position.y = 4.7; g.add(p2);
         const mast = new T.Mesh(new T.CylinderGeometry(0.06, 0.06, 1.6, 6), blk); mast.position.y = 6.7; g.add(mast);
         for (let c = 0; c < 2; c++) { const cone = new T.Mesh(new T.ConeGeometry(0.5, 0.75, 10), blk); cone.position.y = 7.2 + c * 0.85; if ((c ? kind[1] : kind[0]) < 0) cone.rotation.x = Math.PI; g.add(cone); }
-        g.userData.bob = rng() * TAU; this.static_.add(g);
+        flatten(g); g.userData.bob = rng() * TAU; this.static_.add(g);
       }
     }
   }
@@ -289,7 +320,7 @@ export class Traffic {
       }
     }
     if (!p.length) return;
-    const geo = new T.SphereGeometry(0.42, 10, 8); geo.scale(1, 0.85, 1);
+    const geo = new T.SphereGeometry(0.42, 7, 5); geo.scale(1, 0.85, 1);
     const M = new T.InstancedMesh(geo, std('#ffffff', 0.5), p.length), c = new T.Color(), cols = ['#ff6a1f', '#ff3b30', '#ffd23f', '#f4f4f4', '#2ecc71'];
     p.forEach((_, i) => { c.set(cols[i % cols.length]); M.setColorAt(i, c); });
     M.frustumCulled = false; this.static_.add(M); this.floats = { m: M, p };
@@ -313,6 +344,15 @@ export class Traffic {
     for (const m of this.motors) add(m);
     add(this.trawler); add(this.ferry);
     for (const k of this.kites) if (k.jump <= 0) add(k);
+    return out;
+  }
+
+  hulls(): { x: number; z: number; h: number; L: number; B: number }[] {
+    const out: { x: number; z: number; h: number; L: number; B: number }[] = [];
+    const add = (m: Mover | null) => { if (m && m.g.visible && m.L > 3) out.push({ x: m.x, z: m.z, h: m.h, L: m.L, B: m.B }); };
+    for (const y of this.yachts) add(y);
+    for (const m of this.motors) add(m);
+    add(this.trawler); add(this.ferry);
     return out;
   }
 

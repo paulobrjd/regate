@@ -42,6 +42,13 @@ export class Decor {
     this.traffic = new Traffic(scene, splash, hf);
   }
 
+  /** Coques du décor (position, cap, dimensions), pour masquer la mer à l'intérieur. */
+  hulls(): { x: number; z: number; h: number; L: number; B: number }[] {
+    const out = this.traffic.hulls();
+    for (const s of this.spect) if (s.g.visible) out.push({ x: s.x, z: s.z, h: s.h, L: 9, B: 3.8 });
+    return out;
+  }
+
   /** Sillages des vedettes de spectateurs et du trafic. */
   wakeSrcs(): WakeSrc[] {
     const out = this.traffic.wakeSrcs();
@@ -96,10 +103,10 @@ export class Decor {
       }
     }
     // un tiers de sapins, le reste en feuillus ronds et pins parasols (houppier plat sur un tronc)
-    const cone = new T.ConeGeometry(1, 1, 7); cone.translate(0, 0.5, 0);
-    const ball = new T.IcosahedronGeometry(1, 1); ball.translate(0, 1, 0);
+    const cone = new T.ConeGeometry(1, 1, 6); cone.translate(0, 0.5, 0);
+    const ball = new T.IcosahedronGeometry(1, 0); ball.translate(0, 1, 0);
     { const q = ball.attributes.position as T.BufferAttribute, r2 = makeRng(9); for (let i = 0; i < q.count; i++) { const k = 0.85 + r2() * 0.3; q.setXYZ(i, q.getX(i) * k, q.getY(i) * k, q.getZ(i) * k); } ball.computeVertexNormals(); }
-    const trunk = new T.CylinderGeometry(0.08, 0.12, 1, 5); trunk.translate(0, 0.5, 0);
+    const trunk = new T.CylinderGeometry(0.08, 0.12, 1, 4); trunk.translate(0, 0.5, 0);
     const kind = pts.map(() => rng()), nC = kind.filter(k => k < 0.35).length, nB = pts.length - nC;
     const cones = new T.InstancedMesh(cone, std('#ffffff', 0.9), nC), balls = new T.InstancedMesh(ball, std('#ffffff', 0.95), nB), trunks = new T.InstancedMesh(trunk, std('#5b4632', 0.95), nB);
     const m = new T.Matrix4(), c = new T.Color();

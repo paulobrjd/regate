@@ -52,11 +52,31 @@ function bake(g: T.Group, pieces: Piece[]): void {
     gg.applyMatrix4(m);
     (by.get(mt) ?? by.set(mt, []).get(mt)!).push(gg);
   }
+  const box = new T.Box3(); let best: T.Material | null = null, bestN = 0;
   for (const [mt, list] of by) {
     const merged = mergeGeometries(list, false);
     if (!merged) continue;
-    const o = new T.Mesh(merged, mt); o.castShadow = true; g.add(o);
+    const o = new T.Mesh(merged, mt); o.castShadow = true; o.userData.hi = true; g.add(o);
+    merged.computeBoundingBox(); box.union(merged.boundingBox!);
+    const n = merged.attributes.position.count; if (n > bestN) { bestN = n; best = mt; }
   }
+  // version de loin : une seule forme simple par articulation, de la couleur dominante
+  if (best && !box.isEmpty()) {
+    const c = box.getCenter(new T.Vector3()), sz = box.getSize(new T.Vector3());
+    const lo = new T.Mesh(PROXY, best); lo.position.copy(c); lo.scale.set(Math.max(0.01, sz.x / 2), Math.max(0.01, sz.y / 2), Math.max(0.01, sz.z / 2));
+    lo.visible = false; lo.userData.lo = true; g.add(lo);
+  }
+}
+const PROXY = new T.IcosahedronGeometry(1, 1);
+
+/** Niveau de détail d'un marin : 0 = complet, 1 = silhouette simplifiée (de loin). */
+export function setManLod(root: T.Object3D, lod: 0 | 1): void {
+  const u = root.userData as { lod?: number; hi?: T.Object3D[]; lo?: T.Object3D[] };
+  if (u.lod === lod) return;
+  if (!u.hi) { u.hi = []; u.lo = []; root.traverse(o => { if (o.userData.hi) u.hi!.push(o); else if (o.userData.lo) u.lo!.push(o); }); }
+  for (const o of u.hi) o.visible = lod === 0;
+  for (const o of u.lo!) o.visible = lod === 1;
+  u.lod = lod;
 }
 const SPH = (r: number, w = 16, h = 12) => new T.SphereGeometry(r, w, h);
 /** Déforme les sommets d'une géométrie (sculpture procédurale). */
