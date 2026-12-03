@@ -25,10 +25,12 @@ export function updateHud(g: Game | null, renderRank: () => void): void {
   set('hAw', 'apparent ' + Math.round(b.aws) + ' nds · ' + Math.round(Math.abs(b.awa) / D) + '°');
   const hd = Math.round(b.heel / D), cfg = config(b);
   set('hHeel', hd + '°');
-  $('gHeel').style.left = clamp(Math.abs(hd) / 45 * 100, 0, 100) + '%';
-  $('stHeel').className = 'st ' + (g.demo ? '' : hd > 32 ? 'bad' : hd > 25 ? 'warn' : '');
+  const hMax = cls.multi ? cls.multi.fly * 1.5 : 45, hBad = cls.multi ? cls.multi.fly * 1.1 : 32, hWarn = cls.multi ? cls.multi.fly * 0.85 : 25;
+  $('gHeel').style.left = clamp(Math.abs(hd) / hMax * 100, 0, 100) + '%';
+  $('stHeel').className = 'st ' + (g.demo ? '' : hd > hBad ? 'bad' : hd > hWarn ? 'warn' : '');
   const kw = Math.round(cfg.keelW * cls.keelMax);
-  if (!cls.systems) set('hKeel', cls.crew ? 'équipage au rappel' : '');
+  if (cls.multi) set('hKeel', b.foilLift > 0.3 * cls.mass * 9.81 ? 'en vol sur le foil' : hd > cls.multi.fly * 0.7 ? 'coque centrale en l\'air' : 'flotteur dans l\'eau');
+  else if (!cls.systems) set('hKeel', cls.crew ? 'équipage au rappel' : '');
   else set('hKeel', 'quille ' + (Math.abs(kw) < 2 ? 'au centre' : Math.abs(kw) + '° ' + (kw > 0 ? 'au vent' : 'SOUS LE VENT')));
   const head = cls.heads[b.head];
   set('hSail', head.id + (b.reefs ? ' · ' + b.reefs + ' ris' : ' · GV haute'));
@@ -38,7 +40,8 @@ export function updateHud(g: Game | null, renderRank: () => void): void {
   set('hSailTip', tip);
   $('stSail').className = 'st ' + (g.demo || g.assist.sails ? '' : best.head !== b.head || best.reefs !== b.reefs ? 'warn' : 'good');
   set('hSys', 'foil ' + (cfg.foilLee > 0.95 ? 'sorti' : cfg.foilLee > 0.05 ? Math.round(cfg.foilLee * 100) + ' %' : 'rentré') + (cfg.foilWind > 0.05 ? ' (au vent sorti !)' : ''));
-  set('hSys2', 'ballast au vent ' + Math.round(cfg.ballW * 100) + ' %' + (cfg.ballL > 0.05 ? ' · sous le vent ' + Math.round(cfg.ballL * 100) + ' %' : ''));
+  if (!cls.ballastMax) set('hSys2', cls.multi ? (b.relT > 0 ? 'LARGUEUR AUTOMATIQUE !' : 'largueur automatique armé') : '');
+  else set('hSys2', 'ballast au vent ' + Math.round(cfg.ballW * 100) + ' %' + (cfg.ballL > 0.05 ? ' · sous le vent ' + Math.round(cfg.ballL * 100) + ' %' : ''));
   const en = Math.round(b.energy * 100);
   set('hEn', en + ' %'); $('gEn').style.left = en + '%';
   $('stEn').className = 'st ' + (g.demo ? '' : en < 20 ? 'bad' : en < 40 ? 'warn' : '');

@@ -112,6 +112,20 @@ describe('règles de course et évitement', () => {
     expect(g.contacts).toBeLessThan(15);
   }, 120000);
 
+  it('une flotte d\'Ultims vole, va trois fois plus vite que les côtiers et ne chavire pas', () => {
+    const g = new Game({ mode: 'solo', demo: true, seed: 7, bots: 7, lvl: 1, course: 'banane', met: 1, boat: 'ultim' });
+    expect(g.cls.id).toBe('ultim');
+    let knocks = 0, fly = 0, n = 0;
+    for (let i = 0; i < 1500 / STEP && !g.boats.every(b => b.fin != null); i++) {
+      g.update(STEP, NO_INPUT);
+      for (const b of g.boats) { if (b.knock > 24.99) knocks++; n++; if (b.foilLift > 0.3 * g.cls.mass * 9.81) fly++; }
+    }
+    expect(g.boats.every(b => b.fin != null)).toBe(true);
+    expect(g.t).toBeLessThan(1100);
+    expect(knocks).toBe(0);
+    expect(fly / n).toBeGreaterThan(0.15);
+  }, 120000);
+
   it('une flotte de 12 bateaux se touche beaucoup moins avec les règles', () => {
     const count = (on: boolean) => { RULES.on = on; const g = new Game({ mode: 'solo', demo: true, seed: 2.2, bots: 11, lvl: 1, course: 'triangle', met: 1 }); run(g, 5000); RULES.on = true; return g.contacts; };
     const off = count(false), on = count(true);

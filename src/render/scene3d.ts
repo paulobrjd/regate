@@ -11,9 +11,10 @@ import { headAngle, mainAngle } from '../physics/model';
 T.ColorManagement.enabled = false;
 const f = (v: number) => v.toFixed(5);
 
-import { HZ, HW, deckY, WINCHES, EXT_L, buildImoca, mainTex, headTex } from './imoca';
+import { buildImoca, mainTex, headTex } from './imoca';
 import { IMOCA_GEO, type Geo } from './geo';
 import { buildCotier, COTIER_GEO } from './cotier';
+import { buildUltim, ULTIM_GEO } from './ultim';
 import { Crew } from './crew';
 import { Rope, braidTex } from './rope';
 import { Decor } from './decor';
@@ -47,6 +48,8 @@ interface Rec {
   tailHand: T.Vector3 | null;
   /** Voiles vivantes : bôme sur ressort amorti, faseyement progressif, creux qui respire. */
   lod?: number;
+  /** Hauteur de vol lissée (m). */
+  lift?: number;
   sail: { boom: number; boomV: number; luffM: number; luffH: number; breath: number; side: number };
   lb: T.Sprite; name: string; heel: number; used: boolean; sideS?: number; prevS?: number; headId: string;
 }
@@ -425,8 +428,8 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
 
   private mkBoat(b: Boat, num: string): Rec {
     const yaw = new T.Group(), roll = new T.Group(); yaw.add(roll);
-    const cot = b.cls.id === 'cotier', geo = cot ? COTIER_GEO : IMOCA_GEO;
-    const parts = cot ? buildCotier(roll, b.col, b.name, num) : buildImoca(roll, b.col, b.name, num);
+    const cot = b.cls.id === 'cotier', ult = b.cls.id === 'ultim', geo = cot ? COTIER_GEO : ult ? ULTIM_GEO : IMOCA_GEO;
+    const parts = cot ? buildCotier(roll, b.col, b.name, num) : ult ? buildUltim(roll, b.col, b.name, num) : buildImoca(roll, b.col, b.name, num);
     const mg = this.grid(), main = new T.Mesh(mg, new T.MeshStandardMaterial({ map: cot ? cotMainTex(num, b.col, b.name) : mainTex(num, b.col, b.name), side: T.DoubleSide, roughness: 0.55, metalness: 0.05 }));
     main.castShadow = true; parts.boomG.add(main);
     const hg = this.grid(), hmesh = new T.Mesh(hg, new T.MeshStandardMaterial({ map: this.headMap(b.cls.heads[0].id, b.col, cot), side: T.DoubleSide, roughness: 0.6, transparent: true, opacity: 0.97, alphaTest: 0.02 }));
@@ -451,7 +454,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const rg = new T.BufferGeometry(); rg.setAttribute('position', new T.BufferAttribute(ropePos, 3)); rg.setAttribute('color', new T.BufferAttribute(ropeCol, 3));
     const ropes = new T.LineSegments(rg, new T.LineBasicMaterial({ vertexColors: true })); ropes.frustumCulled = false; roll.add(ropes);
     return { yaw, roll, boomG: parts.boomG, mast: parts.mast, keelG: parts.keelG, foilP: parts.foilP, foilS: parts.foilS, ruds: parts.ruds, mg, hg, hmesh, skipper, tillerExt: parts.tillerExt, handles: parts.handles, pedCrank: parts.pedCrank, navG, geo, crew, cls: b.cls.id, col: b.col, tackPt: new T.Vector3(), headPt: new T.Vector3(), ring, sprit: 'sprit' in parts ? (parts as { sprit: T.Group }).sprit : null, tailHand: null, sail: { boom: 0, boomV: 0, luffM: 0, luffH: 0, breath: 1, side: 1 }, lb, name: b.name, heel: 0, used: true, headId: '',
-      car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -1.55, t: 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
+      car: parts.car, tiller: parts.tiller, winches: parts.winches, ropes, ropePos, ropeCol, clew: new T.Vector3(), sk: { x: -(geo.sk?.helmX ?? 1.55), t: geo.sk?.helmT ?? 0.905, mode: 'helm', timer: 0, tack: 0, walk: 0, lastHead: -1, lastMain: -1, trimT: 0, mainT: 0, crank: 0, yaw: 0 } };
   }
 
   /** Grand-voile : guindant le long du mât, bordure sur la bôme, rond de chute et tête carrée. */
@@ -590,10 +593,13 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const fx = Math.sin(b.h), fz = -Math.cos(b.h);
     const G = r.geo, hl = G.L * 0.44, hb = b.cls.beam * 0.45;
     const y = this.wh(X, Z) * 0.8, pf = this.wh(X + fx * hl, Z + fz * hl), pb = this.wh(X - fx * hl, Z - fz * hl), pl = this.wh(X + fz * hb, Z - fx * hb) - this.wh(X - fz * hb, Z + fx * hb);
-    const lift = Math.min(0.9, b.foilLift / 9.81 / 8000 * 1.6); // le foil soulage la coque
+    // le foil soulage la coque ; un multicoque vole franchement et pivote sur son flotteur sous le vent
+    const lift = G.flyH ? clamp((b.foilLift / 9.81 / b.cls.mass - 0.25) / 0.3, 0, 1) * G.flyH : Math.min(0.9, b.foilLift / 9.81 / 8000 * 1.6);
     r.heel += (b.heel - r.heel) * Math.min(1, dt * 4);
-    r.yaw.position.set(X, y + lift - (b.knock > 0 ? 0.4 : 0), Z); r.yaw.rotation.y = -b.h;
-    r.roll.rotation.set(Math.atan2(pf - pb, 2 * hl) * 0.9 - lift * 0.02, 0, -tack * r.heel + Math.atan2(pl, 2 * hb) * 0.3, 'YXZ');
+    const pivot = G.multiArm ? Math.sin(Math.min(Math.abs(r.heel), 20 * D)) * G.multiArm * 0.95 : 0;
+    r.lift = (r.lift ?? 0) + (lift - (r.lift ?? 0)) * Math.min(1, dt * 1.5);
+    r.yaw.position.set(X, y + r.lift + pivot - (b.knock > 0 ? 0.4 : 0), Z); r.yaw.rotation.y = -b.h;
+    r.roll.rotation.set(Math.atan2(pf - pb, 2 * hl) * (G.flyH ? 0.9 - 0.6 * (r.lift ?? 0) / G.flyH : 0.9) - lift * 0.02, 0, -tack * r.heel + Math.atan2(pl, 2 * hb) * 0.3, 'YXZ');
     if (r.sideS == null) r.sideS = -tack;
     // côté de la bôme : sous le vent (le vent vient de bâbord quand tack > 0 → bôme à tribord, +x)
     const gy = aa > 100, rate = dt * (gy ? 5 : 1.4); r.sideS += clamp(tack - r.sideS, -rate, rate);
@@ -626,8 +632,13 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     if (heavy) this.setHead(r, b, ss, hd, b.headPow, sl.luffH, tm + Z);
     r.hmesh.visible = b.headPow > 0.02;
     r.keelG.rotation.z = b.keel * b.cls.keelMax * D;
-    r.foilP.position.x = -1.2 + (1 - b.foilP) * 2.4;
-    r.foilS.position.x = 1.2 - (1 - b.foilS) * 2.4;
+    if (G.foilPos) {
+      const [px, py] = G.foilPos(-1, b.foilP), [qx, qy] = G.foilPos(1, b.foilS);
+      r.foilP.position.x = px; r.foilP.position.y = py; r.foilS.position.x = qx; r.foilS.position.y = qy;
+    } else {
+      r.foilP.position.x = -1.2 + (1 - b.foilP) * 2.4;
+      r.foilS.position.x = 1.2 - (1 - b.foilS) * 2.4;
+    }
     for (const rd of r.ruds) rd.rotation.y = b.rud * 0.8;
     // chariot de grand-écoute et barres franches
     r.car.position.x = clamp(b.trav, -1, 1) * ss * G.HW(G.TRAV_T) * 0.6;
@@ -668,7 +679,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
    * pendant un changement de voile il mouline à la colonne. Il compense la gîte et regarde autour de lui.
    */
   private animSkipper(r: Rec, b: Boat, dt: number, tack: number): void {
-    const k = r.sk, S = r.skipper!, tm = this.rt;
+    const k = r.sk, S = r.skipper!, tm = this.rt, G = r.geo, P = G.sk!, deckY = G.deckY, HZ = G.HZ, HW = G.HW, WINCHES = G.WINCHES, EXT_L = G.EXT_L;
     // réglages en cours ?
     if (k.lastHead >= 0) {
       // seuls les réglages francs comptent (l'assistance fait de petites retouches en permanence)
@@ -685,13 +696,13 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     else if (k.mode === 'helm' && k.trimT > 0.9 && b.headPow > 0.5) k.mode = 'trim';
     else if (k.mode === 'trim' && k.trimT <= 0) k.mode = 'helm';
     // où il va
-    const tx = k.mode === 'helm' ? -tack * 1.55 : k.mode === 'pedestal' ? 0 : tack * 1.3;
-    const tt = k.mode === 'helm' ? 0.905 : k.mode === 'pedestal' ? 0.835 : 0.84;
-    const dx = tx - k.x, dz = (tt - k.t) * 18.28, d = Math.hypot(dx, dz), walking = d > 0.08;
+    const tx = k.mode === 'helm' ? -tack * P.helmX : k.mode === 'pedestal' ? 0 : tack * P.trimX;
+    const tt = k.mode === 'helm' ? P.helmT : k.mode === 'pedestal' ? P.pedT : P.trimT;
+    const dx = tx - k.x, dz = (tt - k.t) * G.L, d = Math.hypot(dx, dz), walking = d > 0.08;
     if (walking) { const f = Math.min(1, 2.6 * dt / d); k.x += dx * f; k.t += (tt - k.t) * f; k.walk += dt * 10; }
     const yawT = walking ? Math.atan2(-dx, -dz) : k.mode === 'helm' ? -tack * 0.35 : k.mode === 'pedestal' ? 0 : -tack * Math.PI / 2;
     k.yaw += norm(yawT - k.yaw) * Math.min(1, dt * 6);
-    const ducking = walking && Math.abs(k.x) < 0.9; // passe sous la bôme
+    const ducking = walking && Math.abs(k.x) < 0.9 && !G.multiArm; // passe sous la bôme
     const hd = r.heel / D, hike = k.mode === 'helm' ? clamp((hd - 12) / 20, 0, 1) : 0;
     S.root.position.set(k.x, deckY(k.t, clamp(k.x / HW(k.t), -1, 1)), HZ(k.t));
     S.root.rotation.set(-(r.roll.rotation.x) * 0.6, k.yaw, tack * r.heel * 0.75, 'YXZ');
@@ -755,7 +766,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
     const lee = new Rope(170, 0.016, this.ropeMats.lee), wind = new Rope(150, 0.014, this.ropeMats.wind), main = new Rope(110, 0.014, this.ropeMats.main);
     const stay = new Rope(40, 0.006, this.ropeMats.wire), hal = new Rope(12, 0.008, this.ropeMats.hal), tack = new Rope(12, 0.008, this.ropeMats.hal);
     r.roll.add(lee.mesh, wind.mesh, main.mesh, stay.mesh, hal.mesh, tack.mesh);
-    const light = new T.PointLight('#dff0ff', 2.2, 6, 1.5); light.position.set(0, deckY(0.76, 0) + 1.25, HZ(0.76)); light.visible = !r.crew; r.roll.add(light);
+    const light = new T.PointLight('#dff0ff', 2.2, 6, 1.5); light.position.set(0, r.geo.deckY(0.76, 0) + 1.25, r.geo.HZ(0.76)); light.visible = !r.crew; r.roll.add(light);
     return { lee, wind, main, stay, hal, tack, light, lastHead: -1, lastMain: -1, lastLee: 0 };
   }
 
@@ -929,7 +940,7 @@ c=mix(c,fogC,smoothstep(1500.,11000.,d));gl_FragColor=vec4(c,1.);}`,
       // vue cockpit : à la barre, derrière la casquette
       mr.yaw.updateMatrixWorld(true);
       if (mr.crew) { mr.crew.men[0].sk.head.getWorldPosition(this.hw); this.hw.y += 0.08; } // dans les yeux du barreur
-      else { this.hw.set(-(me.twa >= 0 ? 1 : -1) * 1.5, deckY(0.96, 0.6) + 1.7, HZ(0.96)); mr.roll.localToWorld(this.hw); } // debout à la barre, côté au vent
+      else { const G = mr.geo, k = G.sk!; this.hw.set(-(me.twa >= 0 ? 1 : -1) * k.helmX, G.deckY(k.helmT, 0.6) + 1.7, G.HZ(k.helmT + 0.055 * 18.28 / G.L)); mr.roll.localToWorld(this.hw); } // debout à la barre, côté au vent
       cam.position.copy(this.hw);
       const tack = me.twa >= 0 ? 1 : -1;
       this.eul.set(-0.06 + mr.roll.rotation.x * 0.6 + look.pitch, -me.h + look.yaw, -tack * mr.heel * 0.55, 'YXZ'); cam.quaternion.setFromEuler(this.eul);

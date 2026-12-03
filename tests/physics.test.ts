@@ -184,3 +184,30 @@ describe('monotype côtier', () => {
     expect(b.keelT + b.foilPT + b.foilST + b.ballPT + b.ballST).toBe(0);
   });
 });
+
+describe('trimaran Ultim', () => {
+  it('atteint sa polaire au près, au travers et au portant, en volant, avec peu de gîte', async () => {
+    const { ULTIM } = await import('../src/physics/classes');
+    const { evalIdeal } = await import('../src/physics/model');
+    const cu = calibration(ULTIM);
+    for (const [tws, twa] of [[12, 45], [14, 90], [20, 135]]) {
+      const c = bestConfig(cu, tws, twa), v = equilibriumSpeed(ULTIM, c, tws, twa) / KN, p = polarSpeed(ULTIM.polar, tws, twa);
+      expect(v).toBeGreaterThan(p * 0.93);
+      expect(v).toBeLessThan(p * 1.07);
+      const { f } = evalIdeal(ULTIM, c, tws * KN, twa * D, p * KN);
+      expect(f.heelEq / D).toBeLessThan(ULTIM.multi!.fly * 1.3);
+      if (tws >= 14) expect(f.foilLift).toBeGreaterThan(0.3 * ULTIM.mass * 9.81); // il vole
+    }
+    // plus de 35 nds au reaching dans 16 nds de vent
+    expect(polarSpeed(ULTIM.polar, 16, 110)).toBeGreaterThan(35);
+  });
+  it('trop de toile : le largueur automatique choque l\'écoute', async () => {
+    const { ULTIM } = await import('../src/physics/classes');
+    const b = mkBoat(ULTIM, { x: 0, y: 0, h: 100 * D, v: 15 });
+    b.tack = b.lastTack = 1; b.head = 0; b.reefs = 0; b.mainSheet = 0; b.headSheet = 0; b.foilST = b.foilS = 1;
+    const ev: string[] = [], e = { ...env(28, ev), cal: calibration(ULTIM) };
+    for (let i = 0; i < 6 * 60; i++) stepBoat(b, 1 / 60, NO_INPUT, e);
+    expect(ev).toContain('release');
+    expect(b.mainSheet).toBeGreaterThan(0.3);
+  });
+});

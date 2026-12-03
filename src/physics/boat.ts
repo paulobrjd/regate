@@ -39,6 +39,8 @@ export interface Boat {
   perf: number;
   // incidents (s restantes)
   broach: number; knock: number; aground: number; capT: number;
+  /** Multicoque : temps restant de largage automatique de l'écoute (s). */
+  relT: number;
   // dérivés (pour l'IHM, l'IA et le rendu)
   tws: number; twa: number; awa: number; aws: number; tack: number; lastTack: number;
   /** Vent réel moyen sur ~1 min (nds) : sert aux décisions de voilure. */
@@ -57,7 +59,7 @@ export interface BoatInput { helm: number; mainDir: number; headDir: number; tra
 export const NO_INPUT: BoatInput = { helm: 0, mainDir: 0, headDir: 0, travDir: 0 };
 
 export type BoatEvent = 'tack' | 'gybe' | 'crashGybe' | 'broach' | 'knockdown' | 'recovered' | 'aground' | 'refloat'
-  | 'contactMark' | 'taskDone' | 'taskBusy';
+  | 'contactMark' | 'taskDone' | 'taskBusy' | 'release';
 
 export interface Obstacle { x: number; y: number; r: number }
 
@@ -85,7 +87,7 @@ export function mkBoat(cls: BoatClass, o: Partial<Boat>): Boat {
     head: 0, reefs: 0, task: null,
     keel: 0, keelT: 0, foilP: 0, foilS: 0, foilPT: 0, foilST: 0, ballP: 0, ballS: 0, ballPT: 0, ballST: 0,
     energy: 1, boost: 0, safe: false, pilot: { on: false, mode: 'vent', set: 90 * D }, perf: 1,
-    broach: 0, knock: 0, aground: 0, capT: 0,
+    broach: 0, knock: 0, aground: 0, capT: 0, relT: 0,
     tws: 12, twsAvg: 0, twa: 90 * D, awa: 60 * D, aws: 15, tack: 1, lastTack: 1,
     target: 0, heelEq: 0, depower: 0, depT: 0, ideal: { mainSheet: 0.3, trav: 1, headSheet: 0.5 }, eff: 1, headPow: 1, mainPow: 1, foilLift: 0,
     leg: 0, ocs: false, fin: null, wake: [], wt: 0, ai: null,
@@ -128,7 +130,7 @@ export function cmdReef(b: Boat, dir: number, env?: StepEnv): boolean {
 }
 /** Quille : en grand au vent, ou au centre si elle y est déjà. */
 export function cmdKeel(b: Boat): void {
-  if (!b.cls.systems) return;
+  if (!b.cls.systems || !b.cls.keelMax) return;
   const wind = b.tack > 0 ? -1 : 1;
   b.keelT = Math.abs(b.keelT - wind) < 0.05 ? 0 : wind;
 }
@@ -142,7 +144,7 @@ export function cmdFoils(b: Boat): void {
 }
 /** Ballast : transférer au vent s'il est sous le vent, sinon remplir / vider le ballast au vent. */
 export function cmdBallast(b: Boat): void {
-  if (!b.cls.systems) return;
+  if (!b.cls.systems || !b.cls.ballastMax) return;
   const port = b.tack > 0;
   const w = port ? b.ballP : b.ballS, l = port ? b.ballS : b.ballP, wT = port ? b.ballPT : b.ballST;
   let nw: number, nl: number;
@@ -299,18 +301,28 @@ export function stepBoat(b: Boat, dt: number, inp: BoatInput, env: StepEnv): voi
   if (b.depT <= 0) {
     b.depT = 0.25;
     const full = idealControls(cls, head, Math.abs(f.awa) / D, 0);
-    b.depower = depowerFor(evalForces(cls, cfg, controlsToTrim(cls, head, full), tws, b.twa, b.v, { headPow: b.headPow, mainPow: b.mainPow }).heelEq);
+    b.depower = depowerFor(evalForces(cls, cfg, controlsToTrim(cls, head, full), tws, b.twa, b.v, { headPow: b.headPow, mainPow: b.mainPow }).heelEq, cls);
   }
   b.ideal = idealControls(cls, head, Math.abs(f.awa) / D, b.depower);
   b.target = polarSpeed(cls.polar, b.tws, twaDeg);
 
   // gîte : relaxation vers l'équilibre ; pas d'équilibre = chavirage
-  let hT = Number.isNaN(f.heelEq) ? 85 * D : f.heelEq;
-  if (b.safe) hT = Math.min(hT, 34 * D);
+  let hT = Number.isNaN(f.heelEq) ? (cls.multi ? cls.multi.fly * 2.2 * D : 85 * D) : f.heelEq;
+  if (b.safe) hT = Math.min(hT, cls.multi ? cls.multi.fly * 1.3 * D : 34 * D);
   b.heel += (hT - b.heel) * Math.min(1, dt / 1.1);
+  if (cls.multi && b.fin == null) {
+    // largueur automatique (multicoque) : quand le flotteur sous le vent s'enfonce et que la coque centrale monte
+    // trop haut, l'écoute file d'elle-même ; ça ne sauve pas toujours le bateau dans une grosse risée
+    const over = Number.isNaN(f.heelEq) || b.heel > cls.multi.fly * 1.15 * D;
+    if (over) {
+      b.mainSheet = approach(b.mainSheet, 1, dt * 1.2); b.headSheet = approach(b.headSheet, 1, dt * 0.6);
+      if (b.relT <= 0) env.event(b, 'release');
+      b.relT = 4;
+    } else b.relT = Math.max(0, b.relT - dt);
+  }
   if ((Number.isNaN(f.heelEq) || b.heel > 62 * D) && b.fin == null) {
     b.capT += dt;
-    if (b.capT > 1) { b.capT = 0; b.knock = 25; b.broach = 0; b.task = null; env.event(b, 'knockdown'); return; }
+    if (b.capT > (cls.multi ? 2.5 : 1)) { b.capT = 0; b.knock = 25; b.broach = 0; b.task = null; env.event(b, 'knockdown'); return; }
   } else b.capT = Math.max(0, b.capT - dt);
   if (b.heel > 42 * D && b.broach <= 0 && b.v > 3 && b.fin == null && !b.safe) { b.broach = 5; env.event(b, 'broach'); }
 

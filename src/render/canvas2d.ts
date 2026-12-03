@@ -46,15 +46,27 @@ export class Canvas2D {
     const s0 = b.cls.loa / 18.28; k *= s0; // dessin à l'échelle de l'IMOCA, réduit pour les petits bateaux
     ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.h); ctx.scale(k, k);
     const hull = () => { ctx.beginPath(); ctx.moveTo(-1, -9.1); ctx.quadraticCurveTo(-2.9, -6, -2.8, 0); ctx.lineTo(-2.5, 9.1); ctx.lineTo(2.5, 9.1); ctx.lineTo(2.8, 0); ctx.quadraticCurveTo(2.9, -6, 1, -9.1); ctx.closePath(); };
-    ctx.save(); ctx.translate(1, 1.6); hull(); ctx.fillStyle = 'rgba(0,20,40,.3)'; ctx.fill(); ctx.restore();
-    hull(); ctx.fillStyle = '#f3f6f8'; ctx.fill(); ctx.lineWidth = (isMe ? 2.5 : 1.2) / z / k; ctx.strokeStyle = isMe ? '#fff' : '#0a3550'; ctx.stroke();
+    const multi = b.cls.multi;
+    if (multi) {
+      // trimaran : coque centrale étroite, deux flotteurs, bras et trampolines (unités du dessin = mètres / s0)
+      const ax = multi.arm / s0, fl = (y0: number, y1: number, w: number, x: number) => { ctx.beginPath(); ctx.moveTo(x, y0); ctx.quadraticCurveTo(x - w, y0 + 2, x - w * 0.8, y1); ctx.lineTo(x + w * 0.8, y1); ctx.quadraticCurveTo(x + w, y0 + 2, x, y0); ctx.closePath(); };
+      ctx.fillStyle = 'rgba(30,40,48,.35)'; ctx.fillRect(-ax, -3.7, 2 * ax, 6); // trampolines
+      ctx.strokeStyle = '#e8ecef'; ctx.lineWidth = 0.9; for (const yb of [-3.4, 2.4]) { ctx.beginPath(); ctx.moveTo(-ax, yb); ctx.quadraticCurveTo(0, yb - 1, ax, yb); ctx.stroke(); }
+      for (const sx of [-1, 1]) { fl(-8.5, 8.4, 0.6, sx * ax); ctx.fillStyle = '#f3f6f8'; ctx.fill(); ctx.lineWidth = (isMe ? 2 : 1) / z / k; ctx.strokeStyle = isMe ? '#fff' : '#0a3550'; ctx.stroke(); }
+      ctx.save(); ctx.scale(0.5, 1); hull(); ctx.restore();
+      ctx.fillStyle = '#f3f6f8'; ctx.fill();
+    } else {
+      ctx.save(); ctx.translate(1, 1.6); hull(); ctx.fillStyle = 'rgba(0,20,40,.3)'; ctx.fill(); ctx.restore();
+      hull(); ctx.fillStyle = '#f3f6f8'; ctx.fill();
+    } ctx.lineWidth = (isMe ? 2.5 : 1.2) / z / k; ctx.strokeStyle = isMe ? '#fff' : '#0a3550'; ctx.stroke();
     ctx.fillStyle = b.col; ctx.fillRect(-2.6, 2, 5.2, 1.4);
     ctx.fillStyle = '#33464f'; ctx.fillRect(-1.2, 0.5, 2.4, 3.8);
     const tack = b.twa >= 0 ? 1 : -1;
     // foils sortis
     ctx.strokeStyle = '#1f2a30'; ctx.lineWidth = 0.35;
-    if (b.foilP > 0.05) { ctx.beginPath(); ctx.moveTo(-2.7, -2); ctx.lineTo(-2.7 - 3 * b.foilP, -1.6); ctx.stroke(); }
-    if (b.foilS > 0.05) { ctx.beginPath(); ctx.moveTo(2.7, -2); ctx.lineTo(2.7 + 3 * b.foilS, -1.6); ctx.stroke(); }
+    const fx0 = multi ? multi.arm / s0 - 0.5 : 2.7, fd = multi ? -1.8 : 3;
+    if (b.foilP > 0.05) { ctx.beginPath(); ctx.moveTo(-fx0, -2); ctx.lineTo(-fx0 - fd * b.foilP, -1.6); ctx.stroke(); }
+    if (b.foilS > 0.05) { ctx.beginPath(); ctx.moveTo(fx0, -2); ctx.lineTo(fx0 + fd * b.foilS, -1.6); ctx.stroke(); }
     // grand-voile (bôme) et voile d'avant
     const lee = tack, mA = clamp(mainAngle(b.mainSheet, b.trav), -6, 85) * D, mz = -1.5;
     const aa = Math.abs(b.awa) / D, mf = b.knock > 0 || aa < mainAngle(b.mainSheet, b.trav) + 2;
@@ -65,7 +77,7 @@ export class Canvas2D {
     ctx.fillStyle = 'rgba(255,255,255,.95)'; ctx.fill(); ctx.strokeStyle = '#5f7f93'; ctx.lineWidth = 0.15; ctx.stroke();
     ctx.strokeStyle = '#1b2328'; ctx.lineWidth = 0.35; ctx.beginPath(); ctx.moveTo(0, mz); ctx.lineTo(bx, by); ctx.stroke();
     if (b.headPow > 0.05) {
-      const s = b.cls.heads[b.head], hA = headAngle(s, b.headSheet) * D, asym = s.id === 'A3' || s.id === 'SPI', gen = asym || s.id === 'C0';
+      const s = b.cls.heads[b.head], hA = headAngle(s, b.headSheet) * D, asym = s.id === 'A3' || s.id === 'SPI', gen = asym || s.id === 'C0' || s.id === 'J0';
       const tz = gen ? -11.4 : -9, len = (gen ? (asym ? 13 : 10) : 7) * b.headPow;
       const cx = lee * Math.sin(hA) * len, cy = tz + Math.cos(hA) * len, bel = asym ? 4 : 1.2;
       ctx.beginPath(); ctx.moveTo(0, tz); ctx.quadraticCurveTo(cx / 2 + lee * Math.cos(hA) * bel, (tz + cy) / 2 - Math.sin(hA) * bel, cx, cy); ctx.lineTo(0, tz);

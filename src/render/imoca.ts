@@ -412,7 +412,7 @@ export function mainTex(num: string, col: string, name: string): T.CanvasTexture
  */
 export function headTex(id0: string, col: string): T.CanvasTexture {
   // voiles du monotype côtier : même facture que leurs équivalentes d'IMOCA
-  const label = id0, id = ({ SPI: 'A3', F1: 'J1', F2: 'J2' } as Record<string, string>)[id0] ?? id0;
+  const label = id0, id = ({ SPI: 'A3', F1: 'J1', F2: 'J2', J0: 'C0' } as Record<string, string>)[id0] ?? id0;
   const W = 512, H = 1024, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d')!;
   const fibers = (a: string, n: number) => { x.strokeStyle = a; x.lineWidth = 2; for (let i = -n; i < n * 2; i++) { x.beginPath(); x.moveTo(0, H - i * 40); x.quadraticCurveTo(W * 0.5, H * 0.5 - i * 30, W, -i * 25); x.stroke(); } };
   const radial = (cx: number, cy: number, a: string, n: number) => { x.strokeStyle = a; x.lineWidth = 3; for (let i = 0; i <= n; i++) { const t = i / n; x.beginPath(); x.moveTo(cx, cy); x.lineTo(t * W * 1.4 - W * 0.2, H); x.stroke(); } };

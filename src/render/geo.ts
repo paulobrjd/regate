@@ -28,6 +28,12 @@ export interface Geo {
   big: string[];
   /** Point de tire des écoutes de voile d'avant (t, fraction de la demi-largeur), pour les voiles normales et larges. */
   lead: { t: number; k: number }; leadBig: { t: number; k: number };
+  /** Postes du skipper en solitaire : barre (x, t), colonne de moulin à café (t), winch où il reprend l'écoute (x, t). */
+  sk?: { helmX: number; helmT: number; pedT: number; trimX: number; trimT: number };
+  /** Position (x, y) d'un foil selon qu'il est sorti (d = 1) ou rentré (d = 0) ; sinon il coulisse en travers (IMOCA). */
+  foilPos?: (sx: number, d: number) => [number, number];
+  /** Multicoque : écartement du flotteur (le bateau pivote sur le flotteur sous le vent) et hauteur de vol sur les foils (m). */
+  multiArm?: number; flyH?: number;
 }
 
 export const IMOCA_GEO: Geo = {
@@ -41,4 +47,5 @@ export const IMOCA_GEO: Geo = {
     A3: { tz: -2.3, head: 28.3, foot: 13, clewH: 2.3, out: 1.15, camber: 0.2, draft: 0.46, twist: 0.38, sag: 1.6, luffFwd: 1.8, leech: 0.12, footRound: 1.1, leechPow: 0.75 },
   },
   big: ['C0', 'A3'], lead: { t: 0.5, k: 0.8 }, leadBig: { t: 0.72, k: 0.96 },
+  sk: { helmX: 1.55, helmT: 0.905, pedT: 0.835, trimX: 1.3, trimT: 0.84 },
 };

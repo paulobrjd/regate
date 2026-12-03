@@ -124,6 +124,8 @@ describe('bots dans un salon', () => {
     a.send({ type: 'create', public: false }); const r = await a.wait('room');
     b.send({ type: 'join', code: r.code }); await a.wait('room', m => m.players.length === 2);
     a.send({ type: 'settings', settings: { bots: 3, pre: 30, boat: 'imoca' } }); await b.wait('room', m => m.settings.bots === 3 && m.settings.pre === 30 && m.settings.boat === 'imoca');
+    a.send({ type: 'settings', settings: { boat: 'ultim' } }); await b.wait('room', m => m.settings.boat === 'ultim');
+    a.send({ type: 'settings', settings: { boat: 'imoca' } }); await b.wait('room', m => m.settings.boat === 'imoca');
     a.send({ type: 'start' });
     const sa = await a.wait('start'), sb = await b.wait('start');
     expect(sa.botHost).toBe(sb.botHost); expect(sa.settings.bots).toBe(3);

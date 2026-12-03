@@ -81,6 +81,12 @@ export interface EvalOpts {
 
 /** Moment de redressement (N·m) à la gîte phi (rad, positive sous le vent). */
 export function rightingMoment(cls: BoatClass, cfg: Config, phi: number, disp: number, foilLift: number): number {
+  if (cls.multi) {
+    // multicoque : le flotteur sous le vent porte le bateau ; le moment monte jusqu'au décollage de la coque centrale
+    const fly = cls.multi.fly * DEG, ramp = clamp((phi + 0.15 * fly) / (1.15 * fly), -0.3, 1);
+    const foilM = foilLift * cls.foilLever * Math.cos(phi) * clamp((phi + 2 * DEG) / fly, 0, 1);
+    return disp * GRAV * cls.multi.arm * Math.cos(phi) * ramp + foilM;
+  }
   const keel = cfg.keelW * cls.keelMax * DEG;
   const form = disp * GRAV * cls.gm * Math.sin(phi) * Math.max(0.15, 1 - (phi / (80 * DEG)) ** 2);
   const bulb = cls.bulb * GRAV * cls.keelDepth * Math.sin(keel + phi);
@@ -132,7 +138,7 @@ export function evalForces(cls: BoatClass, cfg: Config, trim: Trim, tws: number,
   let heelEq: number;
   {
     const g = (phi: number) => heelMoment * Math.cos(phi) ** 3 - rightingMoment(cls, cfg, phi, disp, foilLift);
-    let lo = -70 * DEG, hi = 85 * DEG;
+    let lo = cls.multi ? -cls.multi.fly * DEG : -70 * DEG, hi = cls.multi ? cls.multi.fly * 1.4 * DEG : 85 * DEG;
     if (g(hi) > 0) heelEq = NaN; // couché : pas d'équilibre
     else if (g(lo) < 0) heelEq = lo;
     else { for (let i = 0; i < 15; i++) { const mid = (lo + hi) / 2; if (g(mid) > 0) lo = mid; else hi = mid; } heelEq = (lo + hi) / 2; }
@@ -155,7 +161,11 @@ export function evalForces(cls: BoatClass, cfg: Config, trim: Trim, tws: number,
 }
 
 /** Taux d'ouverture conseillé selon la gîte d'équilibre voiles bordées. */
-export const depowerFor = (heelEq: number): number => Number.isNaN(heelEq) ? 1 : clamp((heelEq / DEG - 20) / 14, 0, 1);
+export const depowerFor = (heelEq: number, cls?: BoatClass): number => Number.isNaN(heelEq) ? 1
+  : cls?.multi ? clamp((heelEq / DEG / cls.multi.fly - 0.75) / 0.45, 0, 1) // multicoque : on choque avant de lever la coque centrale trop haut
+    : clamp((heelEq / DEG - 20) / 14, 0, 1);
+/** Gîte maximale acceptée pour le calage. */
+const maxHeel = (cls: BoatClass) => cls.multi ? cls.multi.fly * 1.25 * DEG : MAX_HEEL;
 
 /** Forces avec réglage idéal (et ouverture automatique si ça gîte trop). */
 export function evalIdeal(cls: BoatClass, cfg: Config, tws: number, twa: number, V: number): { f: Forces; ctl: Controls } {
@@ -163,7 +173,7 @@ export function evalIdeal(cls: BoatClass, cfg: Config, tws: number, twa: number,
   const awa0 = Math.atan2(tws * Math.sin(Math.abs(twa)), tws * Math.cos(twa) + V) / DEG;
   let ctl = idealControls(cls, head, awa0, 0);
   let f = evalForces(cls, cfg, controlsToTrim(cls, head, ctl), tws, twa, V);
-  const d = depowerFor(f.heelEq);
+  const d = depowerFor(f.heelEq, cls);
   if (d > 0) { ctl = idealControls(cls, head, awa0, d); f = evalForces(cls, cfg, controlsToTrim(cls, head, ctl), tws, twa, V); }
   return { f, ctl };
 }
@@ -210,7 +220,7 @@ export function calibrate(cls: BoatClass): Calibration {
       let bR = -Infinity, bC = cands[0], bF: Forces | null = null;
       for (const c of cands) {
         const { f } = evalIdeal(cls, c, tws, twa, V);
-        if (Number.isNaN(f.heelEq) || f.heelEq > MAX_HEEL || f.drive <= 0) continue;
+        if (Number.isNaN(f.heelEq) || f.heelEq > maxHeel(cls) || f.drive <= 0) continue;
         // la configuration la plus rapide : celle qui garde le plus de poussée nette à la vitesse cible
         const r = f.drive - (f.hull + f.induced + f.foilDrag);
         if (r > bR) { bR = r; bC = c; bF = f; }
@@ -252,7 +262,7 @@ export function bestConfig(cal: Calibration, twsKn: number, twaDeg: number): Con
   c = cands[0];
   for (const cand of cands) {
     const { f } = evalIdeal(cal.cls, cand, tws, twa, V);
-    if (Number.isNaN(f.heelEq) || f.heelEq > MAX_HEEL + 4 * DEG || f.drive <= 0) continue;
+    if (Number.isNaN(f.heelEq) || f.heelEq > maxHeel(cal.cls) + (cal.cls.multi ? 1 : 4) * DEG || f.drive <= 0) continue;
     const r = f.drive * etaAt(cal, w, a) - (f.hull + f.induced + f.foilDrag);
     if (r > bR) { bR = r; c = cand; }
   }
@@ -265,7 +275,7 @@ export function equilibriumSpeed(cls: BoatClass, cfg: Config, twsKn: number, twa
   const cal = calibration(cls), e = eta ?? etaAt(cal, twsKn, twaDeg);
   const tws = twsKn * KN, twa = twaDeg * DEG;
   const net = (V: number) => netForce(evalIdeal(cls, cfg, tws, twa, V).f, e);
-  let lo = 0.05, hi = 22;
+  let lo = 0.05, hi = 30;
   if (net(lo) <= 0) return 0;
   if (net(hi) > 0) return hi;
   for (let i = 0; i < 30; i++) { const m = (lo + hi) / 2; if (net(m) > 0) lo = m; else hi = m; }

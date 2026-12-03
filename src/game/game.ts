@@ -235,7 +235,8 @@ export class Game {
     if (!this.isMe(b)) return;
     switch (e) {
       case 'contactMark': this.say('Contact avec une bouée !', false); break;
-      case 'knockdown': this.combo = 0; this.say('Couché ! Le bateau s\'est couché sur l\'eau'); this.onSfx('capsize'); this.timeScale = 1; break;
+      case 'knockdown': this.combo = 0; this.say(b.cls.multi ? 'Chavirage ! Le trimaran est passé sur le flanc' : 'Couché ! Le bateau s\'est couché sur l\'eau'); this.onSfx('capsize'); this.timeScale = 1; break;
+      case 'release': this.say('Largueur automatique : l\'écoute a filé ! Choque, prends un ris', false); this.onSfx('gybeWild'); break;
       case 'recovered': this.say('Le bateau se redresse, repars !'); break;
       case 'broach': this.combo = 0; this.say('Départ au lof ! Choque, prends un ris'); this.onSfx('gybeWild'); this.timeScale = 1; break;
       case 'crashGybe': this.say('Empannage sauvage ! Borde la GV avant d\'empanner'); this.onSfx('gybeWild'); this.timeScale = 1; break;

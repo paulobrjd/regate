@@ -1,4 +1,4 @@
-// Classes de bateaux : monotype côtier à 4 équipiers (par défaut) et IMOCA 60 à foils en solitaire.
+// Classes de bateaux : monotype côtier à 4 équipiers (par défaut), IMOCA 60 à foils et trimaran Ultim, en solitaire.
 // Le moteur est générique : une autre classe = une autre fiche.
 import type { PolarTable } from './polar';
 
@@ -48,6 +48,11 @@ export interface BoatClass {
   mastH: number; boomL: number;
   /** Équipage au rappel : nombre, masse totale (kg), bras de levier au rappel (m). */
   crew?: { n: number; mass: number; arm: number };
+  /**
+   * Multicoque : bras de levier du flotteur sous le vent (m) et gîte (°) à laquelle la coque centrale décolle.
+   * Le redressement monte très vite jusqu'à cette gîte, puis plafonne : au-delà, le bateau chavire.
+   */
+  multi?: { arm: number; fly: number };
   /** Systèmes de course au large (quille pendulaire, foils, ballasts) présents ? */
   systems: boolean;
   /** Texte de présentation. */
@@ -151,5 +156,54 @@ export const COTIER: BoatClass = {
   desc: 'Monotype côtier · 10 m · 2,1 t · spi asymétrique · 4 équipiers',
 };
 
-export const CLASSES: Record<string, BoatClass> = { cotier: COTIER, imoca: IMOCA };
+// Trimaran Ultim de 32 m à foils, en solitaire (polaire approximative, nds).
+const VU: number[][] = [
+  /*   0 */[0, 0, 0, 0, 0, 0, 0, 0, 0],
+  /*  30 */[5.5, 7.0, 8.5, 9.5, 10.0, 10.5, 10.5, 10.0, 9.0],
+  /*  38 */[10.0, 12.5, 15.0, 17.0, 18.5, 19.5, 19.5, 17.0, 14.5],
+  /*  45 */[12.0, 15.0, 18.0, 21.0, 23.0, 24.5, 25.0, 21.0, 18.0],
+  /*  52 */[13.5, 17.0, 20.5, 24.0, 26.5, 28.0, 28.5, 25.5, 22.0],
+  /*  60 */[15.0, 19.0, 23.5, 27.5, 30.5, 32.0, 33.0, 31.0, 27.0],
+  /*  75 */[16.5, 21.5, 27.0, 32.0, 35.5, 37.0, 38.0, 36.0, 32.0],
+  /*  90 */[17.0, 22.5, 28.5, 34.0, 38.0, 40.0, 41.0, 39.0, 35.0],
+  /* 110 */[17.0, 23.0, 29.5, 35.0, 39.0, 41.0, 42.0, 40.0, 36.0],
+  /* 120 */[16.5, 22.5, 29.0, 34.5, 38.5, 40.5, 42.0, 40.5, 37.0],
+  /* 135 */[15.0, 20.5, 26.5, 32.0, 36.0, 38.5, 40.0, 39.0, 36.0],
+  /* 150 */[12.5, 17.5, 23.0, 28.0, 32.0, 34.5, 36.5, 36.0, 34.0],
+  /* 165 */[7.0, 9.0, 11.0, 13.0, 15.0, 17.0, 21.0, 25.0, 27.0],
+  /* 180 */[5.0, 6.5, 8.0, 9.5, 11.0, 13.0, 16.0, 20.0, 23.0],
+];
+
+export const ULTIM: BoatClass = {
+  id: 'ultim', name: 'Ultim 32/23',
+  loa: 32, beam: 23, lwl: 32,
+  mass: 15000, bulb: 0, keelDepth: 0, keelMax: 0, keelTime: 12,
+  gm: 0,
+  ballastMax: 0, ballastY: 1, ballastFill: 50, ballastTransfer: 30,
+  foilArea: 3.2, foilCl: 0.35, foilLever: 10.5, foilTime: 12,
+  latArea: 4.5,
+  windage: 26,
+  wetted: 48, cf: 0.0034, waveA: 0.05,
+  rudLen: 13, rudArea: 1.1,
+  main: { id: 'GV', name: 'Grand-voile', area: 400, clmax: 1.4, aopt: 15, cd0: 0.045, ce: 17, dmin: -6, dmax: 70, awaMin: 0, change: 0 },
+  reefs: [
+    { area: 1, ce: 1, time: 0 },
+    { area: 0.8, ce: 0.92, time: 90 },
+    { area: 0.62, ce: 0.84, time: 90 },
+    { area: 0.45, ce: 0.75, time: 100 },
+  ],
+  heads: [
+    { id: 'J1', name: 'J1 (grand foc)', area: 210, clmax: 1.35, aopt: 16, cd0: 0.04, ce: 12, dmin: 8, dmax: 40, awaMin: 16, change: 70 },
+    { id: 'J2', name: 'J2 (foc moyen)', area: 150, clmax: 1.32, aopt: 16, cd0: 0.04, ce: 11, dmin: 8, dmax: 40, awaMin: 16, change: 70 },
+    { id: 'J3', name: 'J3 (trinquette)', area: 85, clmax: 1.28, aopt: 16, cd0: 0.04, ce: 9.5, dmin: 9, dmax: 40, awaMin: 16, change: 60 },
+    { id: 'J0', name: 'J0 (gennaker de reaching)', area: 330, clmax: 1.3, aopt: 19, cd0: 0.05, ce: 13.5, dmin: 12, dmax: 60, awaMin: 26, change: 90, color: '#e9eef2' },
+  ],
+  polar: { tws: TWS, twa: TWA, v: VU },
+  mastH: 35, boomL: 11,
+  multi: { arm: 10.5, fly: 6 },
+  systems: true,
+  desc: 'Trimaran Ultim · 32 m × 23 m · 15 t · vole sur ses foils · en solitaire',
+};
+
+export const CLASSES: Record<string, BoatClass> = { cotier: COTIER, imoca: IMOCA, ultim: ULTIM };
 export const classById = (id: string | undefined): BoatClass => CLASSES[id ?? ''] ?? COTIER;
