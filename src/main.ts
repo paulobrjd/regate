@@ -92,6 +92,8 @@ descCourse();
 
 // ---------- partie ----------
 function start(g: Game): void {
+  // le curseur peut rester dans un champ du salon (code, pseudo, menu déroulant) : sans ça, les touches n'arrivent pas au bateau
+  (document.activeElement as HTMLElement | null)?.blur?.();
   app.g = g; g.onSfx = sfx; g.onFinish = finishMe;
   // on masque les commandes que l'assistance fait à ta place
   const a = g.assist, cl = document.body.classList;
@@ -290,8 +292,16 @@ function steer(dir: number, big: boolean): boolean {
   g.command(dir < 0 ? (big ? 'pilotLeft10' : 'pilotLeft') : (big ? 'pilotRight10' : 'pilotRight'));
   return true;
 }
+/** Vrai si la touche est destinée à un champ visible (saisie, menu) plutôt qu'au bateau. */
+function typing(t: HTMLElement | null): boolean {
+  if (!t || !/^(INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) return false;
+  if (t.offsetParent === null || t.closest('[hidden]')) { t.blur(); return false; } // champ d'un écran masqué
+  const ty = (t as HTMLInputElement).type;
+  if (t.tagName === 'INPUT' && (ty === 'checkbox' || ty === 'radio' || ty === 'button')) { if (playing()) { t.blur(); return false; } }
+  return true;
+}
 addEventListener('keydown', e => {
-  if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
+  if (typing(e.target as HTMLElement)) return;
   const key = e.key.toLowerCase();
   if (R.on) { if (e.code === 'Space') { R.playing = !R.playing; e.preventDefault(); } else if (e.code === 'Escape') stopReplay(); else if (e.code === 'KeyC') nextView(); return; }
   if (e.code === 'Escape') { if ($('game').classList.contains('pseudo-fs')) { toggleFs(); return; } if (playing()) menu(); else if (paused) resume(); return; }
