@@ -347,9 +347,9 @@ export class Traffic {
     return out;
   }
 
-  hulls(): { x: number; z: number; h: number; L: number; B: number }[] {
-    const out: { x: number; z: number; h: number; L: number; B: number }[] = [];
-    const add = (m: Mover | null) => { if (m && m.g.visible && m.L > 3) out.push({ x: m.x, z: m.z, h: m.h, L: m.L, B: m.B }); };
+  hulls(): { x: number; y: number; z: number; h: number; L: number; B: number }[] {
+    const out: { x: number; y: number; z: number; h: number; L: number; B: number }[] = [];
+    const add = (m: Mover | null) => { if (m && m.g.visible && m.L > 3) out.push({ x: m.x, y: m.g.position.y + Math.min(1.5, 0.25 + m.L * 0.03), z: m.z, h: m.h, L: m.L, B: m.B }); };
     for (const y of this.yachts) add(y);
     for (const m of this.motors) add(m);
     add(this.trawler); add(this.ferry);

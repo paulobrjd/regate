@@ -43,9 +43,9 @@ export class Decor {
   }
 
   /** Coques du décor (position, cap, dimensions), pour masquer la mer à l'intérieur. */
-  hulls(): { x: number; z: number; h: number; L: number; B: number }[] {
+  hulls(): { x: number; y: number; z: number; h: number; L: number; B: number }[] {
     const out = this.traffic.hulls();
-    for (const s of this.spect) if (s.g.visible) out.push({ x: s.x, z: s.z, h: s.h, L: 9, B: 3.8 });
+    for (const s of this.spect) if (s.g.visible) out.push({ x: s.x, y: s.g.position.y + 0.4, z: s.z, h: s.h, L: 9, B: 3.8 });
     return out;
   }
 
